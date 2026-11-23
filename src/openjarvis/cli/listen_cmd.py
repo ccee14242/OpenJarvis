@@ -219,7 +219,9 @@ def _route_reminder_admin(system, text: str):
             kind = "timer"
         elif "reminder" in low and "timer" not in low:
             kind = "reminder"
-        args = {"action": "cancel", "kind": kind}
+        from openjarvis.tools.set_reminder import ROUTER_KEY
+
+        args = {"action": "cancel", "kind": kind, "_router_key": ROUTER_KEY}
     else:
         return None
     executor = getattr(system, "tool_executor", None)
@@ -234,7 +236,8 @@ def _route_reminder_admin(system, text: str):
         )
     except Exception:
         return None
-    print(f"route: set_reminder({args}) -> success={res.success} | {res.content}")
+    _shown = {k: v for k, v in args.items() if k != "_router_key"}
+    print(f"route: set_reminder({_shown}) -> success={res.success} | {res.content}")
     if str(res.content).startswith("Unknown tool"):
         return "Reminders aren't in my tool list yet, sir."
     if not res.success:
@@ -619,6 +622,105 @@ def _is_low_confidence(session) -> bool:
     return c is not None and c < _MIN_CONFIDENCE
 
 
+_PENDING = {"item": None}
+_YES = _re.compile(
+    r"^\W*(?:yes|yeah|yep|yup|sure|affirmative|confirm(?:ed)?|do it|go ahead)\b",
+    _re.IGNORECASE,
+)
+_NO = _re.compile(
+    r"\b(?:no|not|nope|nah|don't|do not|stop|wait|never mind|negative)\b",
+    _re.IGNORECASE,
+)
+
+
+def _yes_no(text: str):
+    """True for a clear yes, False for a no, None for anything else. A no beats a
+    yes, and replies over four words never approve: a sentence meant for someone
+    else must not confirm anything."""
+    t = (text or "").strip()
+    if not t or len(t.split()) > 4:
+        return None
+    if _NO.search(t):
+        return False
+    if _YES.match(t):
+        return True
+    return None
+
+
+def _try_confirm_cancel(system, text: str):
+    """'Cancel my reminders' with two or more pending asks for a spoken yes first.
+    Zero or one is cancelled at once by the normal route."""
+    if not _CANCEL_REM.match(text):
+        return None
+    low = text.lower()
+    kind = ""
+    if "timer" in low and "reminder" not in low:
+        kind = "timer"
+    elif "reminder" in low and "timer" not in low:
+        kind = "reminder"
+    executor = getattr(system, "tool_executor", None)
+    if executor is None:
+        return None
+    try:
+        from openjarvis.tools.set_reminder import load_reminders
+
+        items = load_reminders()
+    except Exception:
+        return None
+    n = sum(1 for r in items if not kind or r.get("kind", "reminder") == kind)
+    if n < 2:
+        return None
+
+    def _run():
+        import json as _json
+        from openjarvis.core.types import ToolCall
+        from openjarvis.tools.set_reminder import ROUTER_KEY
+
+        res = executor.execute(
+            ToolCall(
+                id="voice_confirm",
+                name="set_reminder",
+                arguments=_json.dumps({"action": "cancel", "kind": kind, "_router_key": ROUTER_KEY}),
+            )
+        )
+        print(f"route: confirmed cancel({kind or 'all'}) -> success={res.success} | {res.content}")
+        if not res.success:
+            return "I couldn't do that, sir."
+        return str(res.content).rstrip(".") + ", sir."
+
+    _PENDING["item"] = {"run": _run, "expires": time.monotonic() + 60}
+    noun = "timers" if kind == "timer" else "reminders" if kind == "reminder" else "reminders and timers"
+    return f"Cancel all {n} {noun}, sir? Say yes or no."
+
+
+def _resolve_pending(console, voice_session) -> None:
+    """Listen once for yes or no after a confirmation question. Anything but a
+    clear yes leaves things as they were."""
+    p = _PENDING.get("item")
+    _PENDING["item"] = None
+    if not p or time.monotonic() > p["expires"]:
+        return
+    console.print("[dim]Listening for yes or no...[/dim]")
+    reply = record_voice(console, voice_session)
+    answer = None
+    if isinstance(reply, str) and reply and not _is_low_confidence(voice_session):
+        answer = _yes_no(reply)
+    if answer is True:
+        try:
+            text = p["run"]()
+        except Exception:
+            text = "I couldn't do that, sir."
+    elif answer is False:
+        text = "Understood, sir. I've left it alone."
+    else:
+        text = "I didn't catch a clear yes, so I've left it alone, sir."
+    console.print(f"[bold]Jarvis:[/bold] {text}")
+    try:
+        speak(_speech_clean(text), console, voice_session)
+    except Exception as exc:
+        console.print(f"[yellow]Could not speak the reply: {exc}[/yellow]")
+
+
 def _try_route_command(system, text: str):
     """Deterministic fast path for 'open X', 'close X' and 'switch to X'.
 
@@ -626,6 +728,9 @@ def _try_route_command(system, text: str):
     Calls go through system.tool_executor (not tool.execute directly) so
     the capability policy, rate limiter and audit log still apply.
     """
+    _cc = _try_confirm_cancel(system, text)
+    if _cc is not None:
+        return _cc
     _brf = _try_route_brief(system, text)
     if _brf is not None:
         return _brf
@@ -759,6 +864,7 @@ def listen(wake_model: Optional[str]) -> None:
 
     try:
         while True:
+            _PENDING["item"] = None
             _speak_due_reminders(console, voice_session)
             _speak_finished_answers(console, voice_session, jobs)
             _wait = _seconds_until_next_reminder()
@@ -799,7 +905,7 @@ def listen(wake_model: Optional[str]) -> None:
                 )
                 if _routed is not None:
                     result = {"content": _routed}
-                elif is_screen_request and _is_general_screen_question(text):
+                elif _is_general_screen_question(text):
                     result = {
                         "content": _open_windows_sentence()
                         or "I don't see any open windows besides my own terminal, sir."
@@ -865,6 +971,7 @@ def listen(wake_model: Optional[str]) -> None:
             t_speak = time.perf_counter()
             speak(content, console, voice_session)
             console.print(f"[dim]timing: speak {time.perf_counter() - t_speak:.1f}s for {len(content)} chars[/dim]")
+            _resolve_pending(console, voice_session)
             console.print(f"[green]Listening for the wake word ({wake_phrase!r})...[/green]")
     except KeyboardInterrupt:
         pass

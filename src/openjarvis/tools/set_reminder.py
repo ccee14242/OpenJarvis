@@ -149,6 +149,11 @@ class SetReminderTool(BaseTool):
                 success=True,
             )
         if action == "cancel":
+            if params.get("_router_key") != ROUTER_KEY:
+                return _fail(
+                    "I can only cancel reminders from a clear voice command, "
+                    "for example: cancel my reminders."
+                )
             kind = str(params.get("kind", "")).lower()
             items = load_reminders()
             if kind in ("reminder", "timer"):
