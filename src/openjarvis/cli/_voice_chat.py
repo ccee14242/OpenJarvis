@@ -33,7 +33,14 @@ def _norm_words(s: str) -> str:
 def _looks_like_prompt_echo(text: str) -> bool:
     """Whisper sometimes echoes its prompt when the audio is silent or unclear."""
     t, p = _norm_words(text), _norm_words(_VOICE_PROMPT)
-    return bool(t) and ((t in p and len(t) >= 0.6 * len(p)) or t.startswith("commands "))
+    if not t:
+        return False
+    if (t in p and len(t) >= 0.6 * len(p)) or t.startswith("commands "):
+        return True
+    # A paraphrased echo carries several of the hint's own phrases at once.
+    # A real command contains at most one or two.
+    phrases = [_norm_words(x) for x in _VOICE_PROMPT.replace("Commands:", "").split(",")]
+    return sum(1 for ph in phrases if ph and ph in t) >= 3
 _TTS_BACKEND_ORDER = ("kokoro",)  # local only: never fall back to cloud TTS
 # Voice IDs are backend-specific and NOT portable. ``speech.voice_id`` applies
 # only to ``speech.tts_backend``; if synthesis falls back to another backend we
