@@ -167,6 +167,10 @@ _LEAD = r"^\s*(?:(?:and|then|now|ok|okay|so|alright)[\s,]+)*(?:(?:can|could|woul
 _REMIND_IN = _re.compile(_LEAD + r"remind\s+me\s+in\s+(?P<dur>.+?)\s+(?:to|that)\s+(?P<msg>.+?)[\s.!?,]*$", _re.IGNORECASE)
 _REMIND_TO_IN = _re.compile(_LEAD + r"remind\s+me\s+(?:to|that)\s+(?P<msg>.+)\s+in\s+(?P<dur>.+?)[\s.!?,]*$", _re.IGNORECASE)
 _REMIND_BARE = _re.compile(_LEAD + r"remind\s+me\s+in\s+(?P<dur>.+?)[\s.!?,]*$", _re.IGNORECASE)
+_SET_REM_IN = _re.compile(_LEAD + r"(?:set|create|add|make|start)\s+(?:me\s+)?(?:an?\s+)?reminder\s+(?:in|for)\s+(?P<dur>.+?)\s+(?:to|that|about)\s+(?P<msg>.+?)[\s.!?,]*$", _re.IGNORECASE)
+_SET_REM_TO_IN = _re.compile(_LEAD + r"(?:set|create|add|make|start)\s+(?:me\s+)?(?:an?\s+)?reminder\s+(?:to|that|about)\s+(?P<msg>.+)\s+in\s+(?P<dur>.+?)[\s.!?,]*$", _re.IGNORECASE)
+_SET_REM_BARE = _re.compile(_LEAD + r"(?:set|create|add|make|start)\s+(?:me\s+)?(?:an?\s+)?reminder\s+(?:in|for)\s+(?P<dur>.+?)[\s.!?,]*$", _re.IGNORECASE)
+_REMIND_WORDS = _re.compile(_LEAD + r"(?:set|create|add|make|start)\b.*\b(?:reminders?|timers?)\b", _re.IGNORECASE)
 _REMIND_ANY = _re.compile(_LEAD + r"remind\s+me\b", _re.IGNORECASE)
 _TIMER = _re.compile(_LEAD + r"(?:set|start|create)\s+(?:me\s+)?(?:an?\s+)?(?:(?P<a>.+?)\s+)?timer(?:\s+for\s+(?P<b>.+?))?[\s.!?,]*$", _re.IGNORECASE)
 
@@ -186,6 +190,7 @@ def _parse_count(s: str):
 def _parse_duration(s: str):
     # Returns (seconds, spoken_label) or None.
     s = _re.sub(r"\s+", " ", _re.sub(r"[-,]", " ", s.lower())).strip()
+    s = _re.sub(r"\s+from now$", "", s)
     if s in ("half an hour", "half hour", "a half hour", "a half an hour"):
         return 1800.0, "half an hour"
     m = _re.fullmatch(r"(?P<n>\d+(?:\.\d+)?|[a-z]+(?: [a-z]+)?) ?(?P<u>seconds?|secs?|minutes?|mins?|hours?|hrs?)", s)
@@ -204,7 +209,7 @@ _LIST_REM = _re.compile(
     _re.IGNORECASE,
 )
 _CANCEL_REM = _re.compile(
-    _LEAD + r"(?:cancel|clear|delete|remove)\s+(?:(?:all|my|the|any)\s+)*(?:reminders?|timers?)[\s.!?,]*$",
+    _LEAD + r"(?:cancel(?:l?ed)?|clear|delete|remove)\s+(?:(?:all|my|the|any)\s+)*(?:reminders?|timers?)[\s.!?,]*$",
     _re.IGNORECASE,
 )
 
@@ -250,14 +255,17 @@ def _try_route_reminder(system, text: str):
     if _admin is not None:
         return _admin
     kind, msg = None, ""
-    m = _REMIND_IN.match(text) or _REMIND_TO_IN.match(text) or _REMIND_BARE.match(text)
+    m = (
+        _REMIND_IN.match(text) or _REMIND_TO_IN.match(text) or _REMIND_BARE.match(text)
+        or _SET_REM_IN.match(text) or _SET_REM_TO_IN.match(text) or _SET_REM_BARE.match(text)
+    )
     if m:
         kind, dur, msg = "reminder", m.group("dur"), (m.groupdict().get("msg") or "").strip()
     else:
         t = _TIMER.match(text)
         if t:
             kind, dur = "timer", (t.group("b") or t.group("a") or "")
-        elif _REMIND_ANY.match(text):
+        elif _REMIND_ANY.match(text) or _REMIND_WORDS.match(text):
             return "I can set a reminder like this, sir: remind me in ten minutes to check the oven."
         else:
             return None
@@ -323,7 +331,7 @@ def _speak_due_reminders(console, voice_session) -> None:
         late = time.time() - float(r["due"])
         text = r["message"] if r.get("kind") == "timer" else f"Reminder, sir: {r['message']}"
         if late > 90:
-            text += " Sorry, that one is running late."
+            text = text.rstrip(" .!?") + ". Sorry, that one is running late."
         console.print(f"[bold cyan]Reminder due:[/bold cyan] {text}")
         try:
             speak(_speech_clean(text), console, voice_session)
@@ -611,7 +619,11 @@ def _is_junk_transcript(text: str) -> bool:
     """One or two words that did not route as a command. These are almost always
     a clipped or misheard phrase ('Spotify.', 'For if me.'), and sending them to
     the model holds the single model slot for minutes."""
-    return len(_re.findall(r"[A-Za-z0-9']+", text)) <= 2
+    if len(_re.findall(r"[A-Za-z0-9']+", text)) <= 2:
+        return True
+    # Whisper sometimes repeats one sentence on noise ("I'm going to turn off ...").
+    parts = [p.strip().lower() for p in _re.split(r"[.!?]+", text) if p.strip()]
+    return len(parts) >= 3 and len(set(parts)) == 1
 
 
 _MIN_CONFIDENCE = 0.2  # exp(avg_logprob): the one mumbled probe scored 0.12, clear commands 0.40+
