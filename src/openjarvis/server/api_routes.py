@@ -991,18 +991,39 @@ async def transcribe_speech(request: Request):
 
     audio_bytes = await audio_file.read()
     language = form.get("language")
+    if not language:
+        # Auto-detect misread short English commands as Urdu or Korean, so
+        # default to the configured language when the browser sends none.
+        _cfg_lang = getattr(
+            getattr(getattr(request.app.state, "config", None), "speech", None),
+            "language",
+            "",
+        )
+        if isinstance(_cfg_lang, str) and _cfg_lang:
+            language = _cfg_lang
 
     # Detect format from filename
     filename = getattr(audio_file, "filename", "audio.wav")
     ext = filename.rsplit(".", 1)[-1] if "." in filename else "wav"
 
+    _kwargs = {"format": ext, "language": language or None}
+    _echo_check = None
     try:
-        result = await asyncio.to_thread(
-            backend.transcribe,
-            audio_bytes,
-            format=ext,
-            language=language or None,
+        import inspect as _inspect
+
+        from openjarvis.cli._voice_chat import (
+            _VOICE_PROMPT,
+            _looks_like_prompt_echo,
         )
+
+        _echo_check = _looks_like_prompt_echo
+        if "initial_prompt" in _inspect.signature(backend.transcribe).parameters:
+            _kwargs["initial_prompt"] = _VOICE_PROMPT
+    except Exception:
+        pass
+
+    try:
+        result = await asyncio.to_thread(backend.transcribe, audio_bytes, **_kwargs)
     except Exception as exc:
         logger.exception("Speech transcription failed")
         raise HTTPException(
@@ -1010,8 +1031,11 @@ async def transcribe_speech(request: Request):
             detail=f"Speech transcription failed: {exc}",
         ) from exc
 
+    text = result.text
+    if isinstance(text, str) and text and _echo_check is not None and _echo_check(text):
+        text = ""
     return {
-        "text": result.text,
+        "text": text,
         "language": result.language,
         "confidence": result.confidence,
         "duration_seconds": result.duration_seconds,
