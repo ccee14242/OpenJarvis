@@ -311,6 +311,17 @@ dev = [
 desktop-native = [
     "openjarvis-rust",
 ]
+# Speech stack for the desktop app. Older desktop builds run a plain
+# `uv sync` without the `desktop` extra, which would remove these, so they
+# are also a default group (uv-only; not part of the published metadata).
+desktop-speech = [
+    "faster-whisper>=1.0",
+    "numpy>=1.24",
+    "sounddevice>=0.5",
+    "soundfile>=0.12",
+    "num2words>=0.5",
+]
 
 [tool.uv]
 exclude-dependencies = ["tflite-runtime"]
+default-groups = ["dev", "desktop-native", "desktop-speech"]

@@ -5020,6 +5020,13 @@ voice = [
 desktop-native = [
     { name = "openjarvis-rust" },
 ]
+desktop-speech = [
+    { name = "faster-whisper" },
+    { name = "num2words" },
+    { name = "numpy" },
+    { name = "sounddevice" },
+    { name = "soundfile" },
+]
 dev = [
     { name = "maturin" },
 ]
@@ -5142,6 +5149,13 @@ provides-extras = ["afm", "browser", "channel-discord", "channel-gmail", "channe
 
 [package.metadata.requires-dev]
 desktop-native = [{ name = "openjarvis-rust", directory = "rust/crates/openjarvis-python" }]
+desktop-speech = [
+    { name = "faster-whisper", specifier = ">=1.0" },
+    { name = "num2words", specifier = ">=0.5" },
+    { name = "numpy", specifier = ">=1.24" },
+    { name = "sounddevice", specifier = ">=0.5" },
+    { name = "soundfile", specifier = ">=0.12" },
+]
 dev = [{ name = "maturin", specifier = ">=1.12.6" }]
 
 [[package]]
