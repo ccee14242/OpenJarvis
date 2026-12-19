@@ -155,6 +155,126 @@ def _ensure_identity_prompt(messages: list[Message], app_config) -> list[Message
     return [combined_system, *non_system_messages]
 
 
+_command_system_lock = threading.Lock()
+
+
+def _is_local_client(request) -> bool:
+    host = getattr(getattr(request, "client", None), "host", "") or ""
+    return host in ("127.0.0.1", "::1", "localhost")
+
+
+def _get_command_system(state):
+    """Lazily build the executor behind the deterministic command router.
+
+    It holds only the router's own tools and uses the server's capability
+    policy, event bus and rate limiter, so every routed call is gated and
+    audited like any other tool call. No policy means no router (fail closed).
+    """
+    cached = getattr(state, "command_system", None)
+    if cached is not None:
+        return cached
+    with _command_system_lock:
+        cached = getattr(state, "command_system", None)
+        if cached is not None:
+            return cached
+        policy = getattr(state, "capability_policy", None)
+        if policy is None:
+            return None
+        from types import SimpleNamespace
+
+        from openjarvis.tools._stubs import ToolExecutor
+        from openjarvis.tools.close_application import CloseApplicationTool
+        from openjarvis.tools.open_application import OpenApplicationTool
+        from openjarvis.tools.set_reminder import SetReminderTool
+        from openjarvis.tools.switch_to_application import SwitchToApplicationTool
+        from openjarvis.tools.time_tool import GetCurrentTimeTool
+
+        executor = ToolExecutor(
+            [
+                GetCurrentTimeTool(),
+                OpenApplicationTool(),
+                CloseApplicationTool(),
+                SwitchToApplicationTool(),
+                SetReminderTool(),
+            ],
+            getattr(state, "bus", None),
+            capability_policy=policy,
+            agent_id="command-router",
+            rate_limiter=getattr(state, "rate_limiter", None),
+        )
+        state.command_system = SimpleNamespace(tool_executor=executor)
+        return state.command_system
+
+
+def _route_command_text(state, text):
+    """Reply for a recognised command, or None to let the agent answer."""
+    import os as _os
+
+    if _os.environ.get("JARVIS_NO_ROUTER") == "1":
+        return None
+    try:
+        system = _get_command_system(state)
+        if system is None:
+            return None
+        from openjarvis.command_router import route_text
+
+        return route_text(system, text)
+    except Exception:
+        logging.getLogger("openjarvis.server").debug(
+            "Command routing failed", exc_info=True
+        )
+        return None
+
+
+def _routed_reply(model, req, content):
+    """Wrap a routed command's reply in the normal chat response format."""
+    usage = UsageInfo(prompt_tokens=0, completion_tokens=0, total_tokens=0)
+    if not req.stream:
+        return ChatCompletionResponse(
+            model=model,
+            choices=[
+                Choice(
+                    message=ChoiceMessage(role="assistant", content=content),
+                    finish_reason="stop",
+                )
+            ],
+            usage=usage,
+            complexity=None,
+        )
+    chunk_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
+
+    async def generate():
+        import json as _json
+
+        first = ChatCompletionChunk(
+            id=chunk_id,
+            model=model,
+            choices=[StreamChoice(delta=DeltaMessage(role="assistant"))],
+        )
+        yield f"data: {first.model_dump_json()}\n\n"
+        body = ChatCompletionChunk(
+            id=chunk_id,
+            model=model,
+            choices=[StreamChoice(delta=DeltaMessage(content=content))],
+        )
+        yield f"data: {body.model_dump_json()}\n\n"
+        finish = ChatCompletionChunk(
+            id=chunk_id,
+            model=model,
+            choices=[StreamChoice(delta=DeltaMessage(), finish_reason="stop")],
+        )
+        data = _json.loads(finish.model_dump_json())
+        data["usage"] = usage.model_dump()
+        yield f"data: {_json.dumps(data)}\n\n"
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
+    )
+
+
 @router.post("/v1/chat/completions")
 async def chat_completions(request_body: ChatCompletionRequest, request: Request):
     """Handle chat completion requests (streaming and non-streaming)."""
@@ -166,6 +286,18 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
         and not request_body.tools
         and (not request_body.stream or bool(getattr(agent, "_tools", None)))
     )
+
+    # Commands the router recognises (open/close/switch apps, reminders, the
+    # daily brief) run straight through the audited tool executor, with no
+    # model involved. Anything else falls through to the agent unchanged.
+    if not request_body.tools and request_body.messages and _is_local_client(request):
+        _last = request_body.messages[-1]
+        if _last.role == "user" and isinstance(_last.content, str):
+            _reply = await asyncio.to_thread(
+                _route_command_text, request.app.state, _last.content
+            )
+            if _reply is not None:
+                return _routed_reply(model, request_body, _reply)
 
     # Inject memory context into messages before dispatching
     config = getattr(request.app.state, "config", None)

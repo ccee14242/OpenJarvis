@@ -635,3 +635,29 @@ def _truncate_for_voice(text: str, max_sentences: int = 2) -> str:
     if len(parts) <= max_sentences:
         return text
     return " ".join(parts[:max_sentences]).strip()
+
+
+def route_text(system, text: str):
+    """Chat-style entry point for the API server.
+
+    Returns the reply for a recognised command, or None to fall through to the
+    model. A pending yes/no confirmation is resolved from the next message:
+    only a clear yes runs it, a no declines it, and anything else drops it,
+    so an unrelated message can never confirm a cancel.
+    """
+    text = (text or "").strip()
+    if not text:
+        return None
+    pending = _PENDING.get("item")
+    if pending is not None:
+        _PENDING["item"] = None
+        if time.monotonic() <= pending["expires"]:
+            answer = _yes_no(text)
+            if answer is True:
+                try:
+                    return pending["run"]()
+                except Exception:
+                    return "I couldn't do that, sir."
+            if answer is False:
+                return "Very well, sir. I've left them as they are."
+    return _try_route_command(system, text)
