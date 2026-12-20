@@ -660,4 +660,12 @@ def route_text(system, text: str):
                     return "I couldn't do that, sir."
             if answer is False:
                 return "Very well, sir. I've left them as they are."
-    return _try_route_command(system, text)
+    reply = _try_route_command(system, text)
+    if reply is not None:
+        return reply
+    if _is_general_screen_question(text):
+        try:
+            return _open_windows_sentence()
+        except Exception:
+            return None
+    return None
