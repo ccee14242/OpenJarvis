@@ -280,7 +280,10 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
     """Handle chat completion requests (streaming and non-streaming)."""
     engine = request.app.state.engine
     agent = getattr(request.app.state, "agent", None)
-    model = request_body.model
+    # A blank model (some clients send none) means the server's own model.
+    model = request_body.model or getattr(request.app.state, "model", "") or ""
+    if model and not request_body.model:
+        request_body.model = model
     use_server_agent = (
         agent is not None
         and not request_body.tools
