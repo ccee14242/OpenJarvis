@@ -792,4 +792,11 @@ def serve(
 
     from openjarvis.server.daemon import run_server
 
+    try:
+        from openjarvis.server.reminder_poller import ReminderPoller
+
+        ReminderPoller().start()
+    except Exception as exc:
+        logger.debug("Reminder poller not started: %s", exc)
+
     run_server(app, host=bind_host, port=bind_port, log_level="info")
