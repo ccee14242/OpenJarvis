@@ -354,6 +354,8 @@ def _open_windows_sentence() -> str:
             label = _app_label(title).strip()[:40]
             if not any(ch.isalpha() for ch in label) or label in labels:
                 continue
+            if _re.fullmatch(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+", label):
+                continue  # internal window ids such as com.app.desktop-siw
             labels.append(label)
             if len(labels) == 4:
                 break
@@ -371,11 +373,24 @@ _GENERAL_SCREEN = _re.compile(
 )
 
 
+_OPEN_WINDOWS_ASK = _re.compile(
+    r"^\s*(?:(?:hey\s+)?jarvis[\s,]+)?(?:please[\s,]+)?(?:can\s+you\s+)?(?:tell\s+me\s+)?"
+    r"(?:"
+    r"(?:what|which)\s+(?:windows|apps|applications|programs)\s+"
+    r"(?:do\s+i\s+have\s+|are\s+(?:currently\s+|now\s+)?|is\s+)?open"
+    r"|what(?:'s|\s+is)\s+(?:currently\s+)?open"
+    r"|what\s+(?:do|have)\s+i\s+(?:got\s+|have\s+)?open"
+    r"|(?:list|show)(?:\s+me)?\s+(?:all\s+)?(?:my\s+)?open\s+(?:windows|apps|applications|programs)"
+    r")(?:\s+(?:right\s+)?now)?(?:\s+please)?[\s.!?,]*$",
+    _re.IGNORECASE,
+)
+
+
 def _is_general_screen_question(text: str) -> bool:
     """A general 'what is on my screen' gets the OS window list only. The picture
     model took 3-4 minutes and was wrong twice, so it is kept for specific
     questions ('is there an error on my screen')."""
-    return bool(_GENERAL_SCREEN.match(text))
+    return bool(_GENERAL_SCREEN.match(text) or _OPEN_WINDOWS_ASK.match(text))
 
 
 def _screen_ack(windows: str) -> str:
@@ -665,7 +680,7 @@ def route_text(system, text: str):
         return reply
     if _is_general_screen_question(text):
         try:
-            return _open_windows_sentence()
+            return _open_windows_sentence() or "I can't find any open windows, sir."
         except Exception:
             return None
     return None
