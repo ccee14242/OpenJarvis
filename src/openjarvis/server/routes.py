@@ -302,6 +302,34 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
             if _reply is not None:
                 return _routed_reply(model, request_body, _reply)
 
+    try:
+        import os as _os, time as _time
+        if _os.environ.get('JARVIS_LOG_REQUEST_SIZES'):
+            _msgs = []
+            for _m in request_body.messages:
+                _r = _m.get('role') if isinstance(_m, dict) else getattr(_m, 'role', '?')
+                _c = _m.get('content') if isinstance(_m, dict) else getattr(_m, 'content', None)
+                _msgs.append((_r, len(_c) if isinstance(_c, str) else -1))
+            _line = '%s model=%r sent_fields=%s messages=%s' % (_time.strftime('%H:%M:%S'), request_body.model, sorted(getattr(request_body, 'model_fields_set', [])), _msgs)
+            with open(_os.path.join(_os.path.expanduser('~'), '.openjarvis', 'request-sizes.log'), 'a', encoding='utf-8') as _fh:
+                _fh.write(_line + '\n')
+    except Exception:
+        pass
+    try:
+        import os as _os2
+        _blk = int(_os2.environ.get('JARVIS_HISTORY_BLOCK', '16'))
+        _all = list(request_body.messages)
+        if _blk > 0 and len(_all) >= 2 * _blk and not getattr(request_body, 'tools', None):
+            def _role(_m):
+                return _m.get('role') if isinstance(_m, dict) else getattr(_m, 'role', None)
+            if all(_role(_m) in ('system', 'user', 'assistant') for _m in _all):
+                _start = (len(_all) // _blk - 1) * _blk
+                while _start < len(_all) - 1 and _role(_all[_start]) != 'user':
+                    _start += 1
+                _sys = [_m for _m in _all[:_start] if _role(_m) == 'system']
+                request_body.messages = _sys + _all[_start:]
+    except Exception:
+        pass
     # Inject memory context into messages before dispatching
     config = getattr(request.app.state, "config", None)
     memory_backend = getattr(request.app.state, "memory_backend", None)
