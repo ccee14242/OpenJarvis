@@ -136,3 +136,34 @@ class OpenApplicationTool(BaseTool):
                 content=f"Found {match['Name']} but failed to launch it: {exc}",
                 success=False,
             )
+
+
+
+# --- cache for the installed-app list ---------------------------------------
+# Get-StartApps starts PowerShell and takes ~9 s on slow CPUs, so keep the
+# result for a few minutes. JARVIS_APP_CACHE_SECONDS=0 turns the cache off.
+import os as _os_cache
+import threading as _threading_cache
+import time as _time_cache
+
+_APP_CACHE = {"at": 0.0, "apps": None}
+_APP_CACHE_LOCK = _threading_cache.Lock()
+_uncached_list_installed_apps = _list_installed_apps
+
+
+def _list_installed_apps():
+    try:
+        ttl = float(_os_cache.environ.get("JARVIS_APP_CACHE_SECONDS", "300"))
+    except ValueError:
+        ttl = 300.0
+    if ttl <= 0:
+        return _uncached_list_installed_apps()
+    with _APP_CACHE_LOCK:
+        now = _time_cache.monotonic()
+        if _APP_CACHE["apps"] is not None and now - _APP_CACHE["at"] < ttl:
+            return [dict(a) for a in _APP_CACHE["apps"]]
+        apps = _uncached_list_installed_apps()
+        if apps:
+            _APP_CACHE["apps"] = [dict(a) for a in apps]
+            _APP_CACHE["at"] = now
+        return apps
