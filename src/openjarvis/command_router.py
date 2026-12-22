@@ -576,22 +576,24 @@ def _try_confirm_cancel(system, text: str):
     return f"Cancel all {n} {noun}, sir? Say yes or no."
 
 
+_CLOCK_LEAD = _LEAD.replace(r"^\s*", r"^\s*(?:(?:hey|hi|ok|okay)[\s,]+)?(?:jarvis[\s,]+)?", 1)
 _CLOCK_END = r"(?:[\s,]+please)?[\s.!?,]*$"
 _TIME_ASK = _re.compile(
-    _LEAD
+    _CLOCK_LEAD
     + r"(?:what(?:['\u2019]s|s|\s+is)\s+the\s+(?:current\s+)?time(?:\s+(?:now|right\s+now))?"
-    r"|what\s+time\s+is\s+it(?:\s+(?:now|right\s+now))?"
-    r"|(?:tell|give)\s+me\s+the\s+(?:current\s+)?time"
+    r"|what\s+time\s+(?:is\s+it|it\s+is)(?:\s+(?:now|right\s+now))?"
+    r"|(?:tell|give)\s+me\s+(?:the\s+(?:current\s+)?time|what\s+time\s+(?:is\s+it|it\s+is))"
     r"|(?:do\s+you\s+)?(?:have|got|know)\s+the\s+time)"
     + _CLOCK_END,
     _re.IGNORECASE,
 )
 _DATE_ASK = _re.compile(
-    _LEAD
+    _CLOCK_LEAD
     + r"(?:what(?:['\u2019]s|s|\s+is)\s+(?:the\s+date(?:\s+today)?|today['\u2019]?s\s+date|today)"
-    r"|what\s+(?:day|date)\s+is\s+(?:it|today)(?:\s+today)?"
-    r"|what\s+day\s+of\s+the\s+week\s+is\s+(?:it|today)"
-    r"|(?:tell|give)\s+me\s+(?:the|today['\u2019]?s)\s+date)"
+    r"|what\s+(?:day|date)\s+(?:is\s+(?:it|today)|it\s+is)(?:\s+today)?"
+    r"|what\s+day\s+of\s+the\s+week\s+(?:is\s+(?:it|today)|it\s+is)"
+    r"|(?:tell|give)\s+me\s+(?:(?:the|today['\u2019]?s)\s+date|what\s+(?:day|date)\s+(?:is\s+(?:it|today)|it\s+is))"
+    r"|(?:do\s+you\s+)?(?:have|got|know)\s+the\s+date)"
     + _CLOCK_END,
     _re.IGNORECASE,
 )
