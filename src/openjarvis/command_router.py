@@ -123,7 +123,7 @@ def _speech_clean(text: str) -> str:
 _SENTENCE_BOUNDARY = _re.compile(r"(?<=[.!?])\s+")
 
 _ROUTE_VERBS = _re.compile(
-    r"^\s*(?:(?:and|then|now|ok|okay|so|alright)[\s,]+)*(?:(?:can|could|would|will)\s+you\s+|you\s+)?(?:please[\s,]+)?(open|launch|close|switch\s+to)[\s,.:;-]+(?:the\s+|my\s+)?(.+?)[\s.!?,]*$",
+    r"^\s*(?:(?:hey|hi|ok|okay)[\s,]+)?(?:jarvis[\s,]+)?(?:(?:and|then|now|ok|okay|so|alright)[\s,]+)*(?:(?:can|could|would|will)\s+you\s+|you\s+)?(?:please[\s,]+)?(open|launch|close|switch\s+to)[\s,.:;-]+(?:the\s+|my\s+)?(.+?)[\s.!?,]*$",
     _re.IGNORECASE,
 )
 _ROUTE_TOOLS = {
@@ -155,7 +155,7 @@ _UNIT_CANON = {
     "hour": "hour", "hours": "hour", "hr": "hour", "hrs": "hour",
 }
 _UNIT_SECONDS = {"second": 1, "minute": 60, "hour": 3600}
-_LEAD = r"^\s*(?:(?:and|then|now|ok|okay|so|alright)[\s,]+)*(?:(?:can|could|would|will)\s+you\s+|you\s+)?(?:please[\s,]+)?"
+_LEAD = r"^\s*(?:(?:hey|hi|ok|okay)[\s,]+)?(?:jarvis[\s,]+)?(?:(?:and|then|now|ok|okay|so|alright)[\s,]+)*(?:(?:can|could|would|will)\s+you\s+|you\s+)?(?:please[\s,]+)?"
 _REMIND_IN = _re.compile(_LEAD + r"remind\s+me\s+in\s+(?P<dur>.+?)\s+(?:to|that)\s+(?P<msg>.+?)[\s.!?,]*$", _re.IGNORECASE)
 _REMIND_TO_IN = _re.compile(_LEAD + r"remind\s+me\s+(?:to|that)\s+(?P<msg>.+)\s+in\s+(?P<dur>.+?)[\s.!?,]*$", _re.IGNORECASE)
 _REMIND_BARE = _re.compile(_LEAD + r"remind\s+me\s+in\s+(?P<dur>.+?)[\s.!?,]*$", _re.IGNORECASE)
