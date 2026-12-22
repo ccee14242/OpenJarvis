@@ -712,6 +712,54 @@ def _truncate_for_voice(text: str, max_sentences: int = 2) -> str:
     return " ".join(parts[:max_sentences]).strip()
 
 
+_CANT_DO_PARTS = (
+    r"(?:send|write\s+and\s+send|compose\s+and\s+send)\s+(?:an?\s+|the\s+|my\s+|this\s+|that\s+)?(?:e-?mails?|texts?|messages?|sms|whatsapp|tweets?|dm)\b.*",
+    r"(?:call|dial)\s+(?:my\s+)?(?:mom|mum|mother|dad|father|wife|husband|brother|sister|friend|boss|doctor|dentist|home|work|office|911|112|999)\b.*",
+    r"(?:call|dial)\s+\+?\d[\d\s()-]{4,}",
+    r"(?:turn|set|put|crank|bring)\s+(?:the\s+)?(?:volume|sound|brightness)\b.*",
+    r"(?:turn|crank)\s+(?:it\s+)?(?:up|down)",
+    r"(?:raise|lower|increase|decrease|reduce)\s+(?:the\s+)?(?:volume|brightness)\b.*",
+    r"(?:un)?mute(?:\s+(?:the\s+)?(?:volume|sound|audio|mic|microphone|computer|pc|laptop))?",
+    r"(?:shut\s*down|power\s+off|power\s+down|reboot|restart|hibernate|log\s*off|sign\s*out)\s+(?:the\s+|my\s+|this\s+)?(?:computer|pc|laptop|machine)",
+    r"(?:shut\s*down|power\s+off|reboot|hibernate)",
+    r"lock\s+(?:the\s+|my\s+|this\s+)?(?:screen|computer|pc|laptop)",
+    r"put\s+(?:the\s+|my\s+|this\s+)?(?:computer|pc|laptop)\s+to\s+sleep",
+    r"(?:take|capture|grab|snap)\s+(?:an?\s+|the\s+|my\s+)?(?:screenshot|screen\s*shot|screen\s*capture)(?:\s+of\s+.+)?",
+    r"(?:play|pause|resume|stop|skip)\s+(?:the\s+|my\s+|some\s+|an?\s+)?(?:next\s+|previous\s+|current\s+)?(?:music|songs?|tracks?|videos?|playlist|podcast)\b.*",
+    r"(?:next|previous|skip)\s+(?:song|track)",
+    r"(?:delete|remove|erase|trash|rename|move|copy)\s+(?:the\s+|my\s+|this\s+|that\s+|these\s+|those\s+|all\s+(?:the\s+|my\s+)?)?(?:files?|folders?|documents?|photos?|pictures?|downloads?)\b.*",
+    r"(?:install|uninstall)\s+(?:the\s+|an?\s+|my\s+)?[\w.+#-]+(?:\s+[\w.+#-]+){0,2}",
+    r"download\s+(?:the\s+|an?\s+|my\s+)?(?!(?:speed|speeds|time|limit|rate|error|errors|folder|page|manager|bar|link|links)\b)[\w.+#-]+",
+    r"(?:double\s+click|right\s+click|click)\s+(?:on\s+)?(?:the\s+)?(?:button|link|icon|tab|menu|ok|cancel|start|submit|here)\b.*",
+    r"press\s+(?:the\s+)?(?:enter|escape|esc|tab|space|windows|ctrl|control|alt|shift|f\d{1,2})\b.*",
+    r"scroll\s+(?:up|down)\b.*",
+    r"(?:go\s+to|visit|browse\s+to|navigate\s+to)\s+(?:the\s+)?(?:https?://\S+|(?:www\.)?[\w-]+\.(?:com|org|net|io|ai|dev|edu|gov|co|app)\b\S*)",
+    r"(?:search|google|look\s+up|browse)\s+(?:the\s+(?:web|internet)|google|bing|youtube|online)\s+for\s+.+",
+    r"(?:turn|switch)\s+(?:on|off)\s+(?:the\s+|my\s+)?(?:lights?|lamp|tv|television|wi-?fi|bluetooth|heating|ac|fan)\b.*",
+)
+_CANT_DO_ASK = _re.compile(
+    _CLOCK_LEAD + r"(?:" + "|".join(_CANT_DO_PARTS) + r")" + _CLOCK_END,
+    _re.IGNORECASE,
+)
+_EMERGENCY_WORDS = _re.compile(r"\b(?:911|112|999|ambulance|police|emergency)\b", _re.IGNORECASE)
+_CANT_DO_REPLY = (
+    "I can't do that from here, sir. I can open, close or switch apps, set timers "
+    "and reminders, and tell you the time and date."
+)
+
+
+def _refuse_unavailable_action(text: str):
+    """Server-only: honest, instant refusal for device actions this chat cannot do."""
+    if not _CANT_DO_ASK.match(text):
+        return None
+    if _EMERGENCY_WORDS.search(text):
+        return (
+            "If this is an emergency, call your local emergency number now, sir. "
+            "I can't place calls from here."
+        )
+    return _CANT_DO_REPLY
+
+
 def route_text(system, text: str):
     """Chat-style entry point for the API server.
 
@@ -743,4 +791,7 @@ def route_text(system, text: str):
             return _open_windows_sentence() or "I can't find any open windows, sir."
         except Exception:
             return None
+    _cant = _refuse_unavailable_action(text)
+    if _cant is not None:
+        return _cant
     return None
