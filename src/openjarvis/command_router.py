@@ -576,6 +576,61 @@ def _try_confirm_cancel(system, text: str):
     return f"Cancel all {n} {noun}, sir? Say yes or no."
 
 
+_CLOCK_END = r"(?:[\s,]+please)?[\s.!?,]*$"
+_TIME_ASK = _re.compile(
+    _LEAD
+    + r"(?:what(?:['\u2019]s|s|\s+is)\s+the\s+(?:current\s+)?time(?:\s+(?:now|right\s+now))?"
+    r"|what\s+time\s+is\s+it(?:\s+(?:now|right\s+now))?"
+    r"|(?:tell|give)\s+me\s+the\s+(?:current\s+)?time"
+    r"|(?:do\s+you\s+)?(?:have|got|know)\s+the\s+time)"
+    + _CLOCK_END,
+    _re.IGNORECASE,
+)
+_DATE_ASK = _re.compile(
+    _LEAD
+    + r"(?:what(?:['\u2019]s|s|\s+is)\s+(?:the\s+date(?:\s+today)?|today['\u2019]?s\s+date|today)"
+    r"|what\s+(?:day|date)\s+is\s+(?:it|today)(?:\s+today)?"
+    r"|what\s+day\s+of\s+the\s+week\s+is\s+(?:it|today)"
+    r"|(?:tell|give)\s+me\s+(?:the|today['\u2019]?s)\s+date)"
+    + _CLOCK_END,
+    _re.IGNORECASE,
+)
+
+
+def _ordinal_day(n: int) -> str:
+    try:
+        from num2words import num2words as _n2w
+
+        return _n2w(n, to="ordinal", lang="en_US")
+    except Exception:
+        return str(n)
+
+
+def _try_route_clock(system, text: str):
+    """Instant, model-free answers for 'what time is it' / 'what's the date'."""
+    is_time = bool(_TIME_ASK.match(text))
+    is_date = bool(_DATE_ASK.match(text))
+    if not (is_time or is_date):
+        return None
+    from datetime import datetime
+
+    now = datetime.now()
+    try:
+        executor = getattr(system, "tool_executor", None)
+        if executor is not None:
+            import json as _json
+            from openjarvis.core.types import ToolCall
+
+            executor.execute(
+                ToolCall(id="voice_clock", name="get_current_time", arguments=_json.dumps({}))
+            )
+    except Exception:
+        pass
+    if is_time:
+        return "It's " + now.strftime("%I:%M %p").lstrip("0") + ", sir."
+    return "Today is " + now.strftime("%A, %B") + " " + _ordinal_day(now.day) + ", sir."
+
+
 def _try_route_command(system, text: str):
     """Deterministic fast path for 'open X', 'close X' and 'switch to X'.
 
@@ -589,6 +644,9 @@ def _try_route_command(system, text: str):
     _brf = _try_route_brief(system, text)
     if _brf is not None:
         return _brf
+    _clk = _try_route_clock(system, text)
+    if _clk is not None:
+        return _clk
     _rem = _try_route_reminder(system, text)
     if _rem is not None:
         return _rem
