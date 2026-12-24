@@ -1,0 +1,304 @@
+"""Optional spoken replies for the local server.
+
+Off unless JARVIS_SPEAK_REPLIES is truthy. When on, every successful chat reply
+for a loopback client is read aloud with the same voice ``jarvis listen`` uses,
+in a background thread, so the text is never delayed. A new chat request (or
+"stop talking") interrupts speech in progress. Send the header
+X-Jarvis-No-Speak: 1 to keep a request silent.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import threading
+
+log = logging.getLogger("openjarvis.server.speaker")
+
+CHAT_PATH = "/v1/chat/completions"
+NO_SPEAK_HEADER = b"x-jarvis-no-speak"
+_LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost"})
+_MAX_CAPTURE = 262144
+_SPEAKER = None
+
+
+def _truthy(value) -> bool:
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def extract_reply_text(body: bytes, content_type: str = "") -> str:
+    """Return the assistant text from a streamed (SSE) or plain JSON reply."""
+    try:
+        s = body.decode("utf-8", "replace")
+    except Exception:
+        return ""
+    if "event-stream" in (content_type or "").lower() or s.lstrip().startswith("data:"):
+        parts = []
+        for line in s.splitlines():
+            line = line.strip()
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if not data or data == "[DONE]":
+                continue
+            try:
+                obj = json.loads(data)
+            except ValueError:
+                continue
+            for choice in obj.get("choices") or []:
+                piece = (choice.get("delta") or {}).get("content")
+                if isinstance(piece, str):
+                    parts.append(piece)
+        return "".join(parts).strip()
+    try:
+        obj = json.loads(s)
+    except ValueError:
+        return ""
+    for choice in obj.get("choices") or []:
+        content = (choice.get("message") or {}).get("content")
+        if isinstance(content, str):
+            return content.strip()
+    return ""
+
+
+def split_sentences(text: str, max_chars: int = 240) -> list:
+    pieces = [p.strip() for p in re.split(r"(?<=[.!?])\s+", text or "") if p.strip()]
+    out = []
+    for piece in pieces:
+        while len(piece) > max_chars:
+            cut = piece.rfind(" ", 0, max_chars)
+            if cut <= 0:
+                cut = max_chars
+            out.append(piece[:cut].strip())
+            piece = piece[cut:].strip()
+        if piece:
+            out.append(piece)
+    return out
+
+
+def _stop_playback() -> None:
+    try:
+        import sounddevice as sd
+
+        sd.stop()
+    except Exception:
+        pass
+
+
+class Speaker:
+    """Speaks text one sentence at a time; a newer request cancels an older one."""
+
+    def __init__(self, synth, play, prepare=None, stop=None):
+        self._synth = synth
+        self._play = play
+        self._prepare = prepare or (lambda t: t)
+        self._stop = stop or _stop_playback
+        self._lock = threading.Lock()
+        self._io_lock = threading.Lock()
+        self._gen = 0
+        self._suppress = False
+        self._failures = 0
+        self._thread = None
+
+    def cancel(self) -> None:
+        with self._lock:
+            self._gen += 1
+        try:
+            self._stop()
+        except Exception:
+            pass
+
+    def suppress_next(self) -> None:
+        with self._lock:
+            self._suppress = True
+
+    def speak(self, text: str) -> None:
+        text = (text or "").strip()
+        if not text:
+            return
+        with self._lock:
+            if self._suppress:
+                self._suppress = False
+                return
+            if self._failures >= 3:
+                return
+            self._gen += 1
+            gen = self._gen
+        try:
+            prepared = self._prepare(text)
+        except Exception:
+            prepared = text
+        sentences = split_sentences(prepared)
+        if not sentences:
+            return
+        thread = threading.Thread(
+            target=self._run, args=(gen, sentences), name="jarvis-speaker", daemon=True
+        )
+        self._thread = thread
+        thread.start()
+
+    def join(self, timeout: float = 5.0) -> None:
+        thread = self._thread
+        if thread is not None:
+            thread.join(timeout)
+
+    def warm_up(self, sentence: str = "Yes, sir?") -> None:
+        with self._io_lock:
+            try:
+                self._synth(sentence)
+            except Exception:
+                log.info("voice warm-up skipped", exc_info=True)
+
+    def _current(self, gen: int) -> bool:
+        with self._lock:
+            return gen == self._gen
+
+    def _run(self, gen: int, sentences: list) -> None:
+        for sentence in sentences:
+            if not self._current(gen):
+                return
+            with self._io_lock:
+                if not self._current(gen):
+                    return
+                try:
+                    audio, rate = self._synth(sentence)
+                    if not self._current(gen):
+                        return
+                    self._play(audio, rate)
+                    self._failures = 0
+                except Exception:
+                    self._failures += 1
+                    log.warning("could not speak a sentence", exc_info=True)
+                    return
+
+
+class SpeakReplyMiddleware:
+    """ASGI tap: reads finished chat replies for loopback clients and speaks them."""
+
+    def __init__(self, app, speaker):
+        self.app = app
+        self.speaker = speaker
+
+    def _wanted(self, scope) -> bool:
+        if scope.get("type") != "http" or scope.get("method") != "POST":
+            return False
+        if scope.get("path") != CHAT_PATH:
+            return False
+        client = scope.get("client")
+        if not client or client[0] not in _LOOPBACK:
+            return False
+        for key, _value in scope.get("headers") or []:
+            if bytes(key).lower() == NO_SPEAK_HEADER:
+                return False
+        return True
+
+    async def __call__(self, scope, receive, send):
+        if not self._wanted(scope):
+            await self.app(scope, receive, send)
+            return
+        try:
+            self.speaker.cancel()
+        except Exception:
+            pass
+        state = {"status": 200, "ctype": "", "buf": bytearray()}
+
+        async def tap(message):
+            kind = message.get("type")
+            if kind == "http.response.start":
+                state["status"] = message.get("status", 200)
+                for key, value in message.get("headers") or []:
+                    if bytes(key).lower() == b"content-type":
+                        state["ctype"] = bytes(value).decode("latin-1")
+            elif kind == "http.response.body":
+                chunk = message.get("body") or b""
+                room = _MAX_CAPTURE - len(state["buf"])
+                if room > 0:
+                    state["buf"].extend(chunk[:room])
+            await send(message)
+            if kind == "http.response.body" and not message.get("more_body", False):
+                self._finish(state)
+
+        await self.app(scope, receive, tap)
+
+    def _finish(self, state) -> None:
+        if state["status"] != 200:
+            return
+        try:
+            text = extract_reply_text(bytes(state["buf"]), state["ctype"])
+            if text:
+                self.speaker.speak(text)
+        except Exception:
+            log.debug("could not speak reply", exc_info=True)
+
+
+def get_speaker():
+    return _SPEAKER
+
+
+def silence_now() -> None:
+    """Stop talking now and keep the very next reply silent (the 'stop' reply)."""
+    sp = _SPEAKER
+    if sp is not None:
+        sp.cancel()
+        sp.suppress_next()
+
+
+def _build_backend_speaker() -> Speaker:
+    from openjarvis.cli._voice_chat import VoiceSession
+    from openjarvis.command_router import _speech_clean, _truncate_for_voice
+    from openjarvis.core.config import load_config
+    from openjarvis.speech.voice_io import play_wav
+
+    session = VoiceSession(load_config())
+
+    class _Quiet:
+        def print(self, *args, **kwargs):
+            log.debug("voice: %s", " ".join(str(a) for a in args))
+
+    quiet = _Quiet()
+    try:
+        max_sentences = max(1, int(os.environ.get("JARVIS_SPEAK_SENTENCES", "2")))
+    except ValueError:
+        max_sentences = 2
+
+    def synth(sentence):
+        backend = session.get_tts_backend()
+        if backend is None:
+            raise RuntimeError("no text-to-speech backend available")
+        voice_id, speed = session.voice_for_backend(backend, quiet)
+        kwargs = {"output_format": "wav", "speed": speed}
+        if voice_id:
+            kwargs["voice_id"] = voice_id
+        try:
+            result = backend.synthesize(sentence, **kwargs)
+        except Exception:
+            session.discard_tts_backend()
+            raise
+        return result.audio, result.sample_rate
+
+    def play(audio, rate):
+        if audio:
+            play_wav(audio, sample_rate=rate)
+
+    def prepare(text):
+        return _truncate_for_voice(_speech_clean(text), max_sentences=max_sentences)
+
+    return Speaker(synth=synth, play=play, prepare=prepare)
+
+
+def install_speaker(app) -> bool:
+    """Add spoken replies to the app when JARVIS_SPEAK_REPLIES is on."""
+    global _SPEAKER
+    if not _truthy(os.environ.get("JARVIS_SPEAK_REPLIES")):
+        return False
+    try:
+        speaker = _build_backend_speaker()
+    except Exception:
+        log.warning("spoken replies unavailable", exc_info=True)
+        return False
+    _SPEAKER = speaker
+    app.add_middleware(SpeakReplyMiddleware, speaker=speaker)
+    threading.Thread(target=speaker.warm_up, name="jarvis-voice-warmup", daemon=True).start()
+    return True

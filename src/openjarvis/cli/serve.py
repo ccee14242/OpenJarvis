@@ -799,4 +799,12 @@ def serve(
     except Exception as exc:
         logger.debug("Reminder poller not started: %s", exc)
 
+    try:
+        from openjarvis.server.speaker import install_speaker
+
+        if install_speaker(app):
+            console.print("  Spoken replies: [cyan]on[/cyan]")
+    except Exception as exc:
+        logger.debug("Spoken replies not started: %s", exc)
+
     run_server(app, host=bind_host, port=bind_port, log_level="info")

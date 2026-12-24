@@ -320,6 +320,7 @@ desktop-speech = [
     "sounddevice>=0.5",
     "soundfile>=0.12",
     "num2words>=0.5",
+    "kokoro>=0.9",
 ]
 
 [tool.uv]

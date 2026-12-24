@@ -761,6 +761,28 @@ def _refuse_unavailable_action(text: str):
     return _CANT_DO_REPLY
 
 
+_STOP_TALK = _re.compile(
+    _CLOCK_LEAD
+    + r"(?:stop\s+(?:talking|speaking)|(?:be|keep)\s+(?:quiet|silent)|quiet(?:\s+down)?|silence|shut\s+up"
+    r"|that(?:['\u2019]s|\s+is)\s+enough|enough(?:\s+talking)?)"
+    + _CLOCK_END,
+    _re.IGNORECASE,
+)
+
+
+def _try_stop_talking(text: str):
+    """Server-only: 'stop talking' silences spoken replies, including its own reply."""
+    if not _STOP_TALK.match(text):
+        return None
+    try:
+        from openjarvis.server.speaker import silence_now
+
+        silence_now()
+    except Exception:
+        pass
+    return "Very well, sir."
+
+
 def route_text(system, text: str):
     """Chat-style entry point for the API server.
 
@@ -792,6 +814,9 @@ def route_text(system, text: str):
             return _open_windows_sentence() or "I can't find any open windows, sir."
         except Exception:
             return None
+    _quiet = _try_stop_talking(text)
+    if _quiet is not None:
+        return _quiet
     _cant = _refuse_unavailable_action(text)
     if _cant is not None:
         return _cant
