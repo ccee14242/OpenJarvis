@@ -454,7 +454,8 @@ def _brief_text(system) -> str:
         day = _n2w(now.day, to="ordinal", lang="en_US")
     except Exception:
         day = str(now.day)
-    text = f"Good {part}, sir. It is {now.strftime('%A, %B')} {day}."
+    greeting = "Hello, sir." if now.hour < 5 else f"Good {part}, sir."
+    text = f"{greeting} It is {now.strftime('%A, %B')} {day}."
     reminders = ""
     try:
         import json as _json
