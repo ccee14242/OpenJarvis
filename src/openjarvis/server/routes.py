@@ -184,6 +184,7 @@ def _get_command_system(state):
 
         from openjarvis.tools._stubs import ToolExecutor
         from openjarvis.tools.close_application import CloseApplicationTool
+        from openjarvis.tools.fact_memory import FactMemoryTool
         from openjarvis.tools.open_application import OpenApplicationTool
         from openjarvis.tools.set_reminder import SetReminderTool
         from openjarvis.tools.switch_to_application import SwitchToApplicationTool
@@ -196,6 +197,7 @@ def _get_command_system(state):
                 CloseApplicationTool(),
                 SwitchToApplicationTool(),
                 SetReminderTool(),
+                FactMemoryTool(),
             ],
             getattr(state, "bus", None),
             capability_policy=policy,

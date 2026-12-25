@@ -239,6 +239,7 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
         Capability.NETWORK_FETCH,
     ],
     "file_read": [Capability.FILE_READ],
+    "fact_memory": [Capability.MEMORY_READ, Capability.MEMORY_WRITE],
     "file_write": [Capability.FILE_WRITE],
     "get_pending_actions": [Capability.MEMORY_READ],
     "get_current_time": [],

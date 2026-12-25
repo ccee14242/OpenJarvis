@@ -381,6 +381,18 @@ class LocalFactStore(FactStore):
                     self._flush()
         return removed
 
+    def remove(self, index: int, expected_text: str) -> bool:
+        """Delete the fact at *index* only if its text still matches."""
+        with self._lock, _cross_process_lock(self._lock_path()):
+            self._sync_from_disk_locked()
+            if index < 0 or index >= len(self._facts):
+                return False
+            if self._facts[index].text != expected_text:
+                return False
+            del self._facts[index]
+            self._flush()
+        return True
+
     def count(self) -> int:
         with self._lock:
             self._sync_from_disk_locked()

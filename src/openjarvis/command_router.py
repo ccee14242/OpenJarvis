@@ -783,6 +783,82 @@ def _try_stop_talking(text: str):
     return "Very well, sir."
 
 
+_MEM_LEAD = r"^\s*(?:(?:hey|hi|ok|okay)[\s,]+)?(?:jarvis[\s,]+)?(?:please\s+)?"
+_MEM_REMEMBER = _re.compile(
+    _MEM_LEAD + r"(?:remember|memorize)\s+(?!to\b)(?:that\s+)?(.{3,}?)[\s.!]*$",
+    _re.IGNORECASE,
+)
+_MEM_RECALL = _re.compile(
+    _MEM_LEAD
+    + r"(?:what\s+do\s+you\s+remember|what\s+did\s+i\s+(?:tell|say\s+to)\s+you"
+    + r"|what\s+have\s+i\s+told\s+you|do\s+you\s+remember)"
+    + r"(?:\s+about\s+(.+?))?[\s?.!]*$",
+    _re.IGNORECASE,
+)
+_MEM_FORGET = _re.compile(
+    _MEM_LEAD + r"forget\s+(?:that\s+|about\s+)?(.{2,}?)[\s.!]*$", _re.IGNORECASE
+)
+_MEM_FORGET_SKIP = frozenset({"it", "that", "this", "them", "him", "her", "me"})
+_MEM_FORGET_ALL = frozenset({"everything", "all", "all of it"})
+
+
+def _try_route_memory(system, text: str):
+    """Server-only: 'remember that ...', 'what do you remember ...', 'forget ...'.
+
+    Every call goes through the audited tool executor and needs the
+    memory:read / memory:write grants; without them nothing is saved.
+    """
+    action = None
+    arg = ""
+    asked = text.rstrip().endswith("?")
+    m = _MEM_REMEMBER.match(text)
+    if m and not asked:
+        action, arg = "remember", m.group(1).strip()
+    if action is None:
+        m = _MEM_RECALL.match(text)
+        if m:
+            action, arg = "recall", (m.group(1) or "").strip()
+    if action is None:
+        m = _MEM_FORGET.match(text)
+        if m and not asked:
+            topic = m.group(1).strip()
+            low = topic.lower()
+            if low in _MEM_FORGET_SKIP:
+                return None
+            if low in _MEM_FORGET_ALL:
+                return "I forget one note at a time, sir. Tell me which one."
+            action, arg = "forget", topic
+    if action is None:
+        return None
+    executor = getattr(system, "tool_executor", None)
+    if executor is None:
+        return "I can't reach my memory, sir."
+    try:
+        import json as _json
+
+        from openjarvis.core.types import ToolCall
+        from openjarvis.tools.fact_memory import ROUTER_KEY
+
+        result = executor.execute(
+            ToolCall(
+                id="voice_memory",
+                name="fact_memory",
+                arguments=_json.dumps(
+                    {"action": action, "text": arg, "router_key": ROUTER_KEY}
+                ),
+            )
+        )
+    except Exception:
+        return "I couldn't reach my memory, sir."
+    status = (getattr(result, "metadata", None) or {}).get("status")
+    if status:
+        return result.content
+    return (
+        "I'm not allowed to use my memory yet, sir. "
+        "It needs permission in the capability policy."
+    )
+
+
 def route_text(system, text: str):
     """Chat-style entry point for the API server.
 
@@ -806,6 +882,9 @@ def route_text(system, text: str):
                     return "I couldn't do that, sir."
             if answer is False:
                 return "Very well, sir. I've left them as they are."
+    _mem = _try_route_memory(system, text)
+    if _mem is not None:
+        return _mem
     reply = _try_route_command(system, text)
     if reply is not None:
         return reply
