@@ -199,7 +199,7 @@ def _get_command_system(state):
                 SwitchToApplicationTool(),
                 SetReminderTool(),
                 FactMemoryTool(),
-                WebSearchTool(engine="duckduckgo", max_results=3),
+                WebSearchTool(engine="youcom", max_results=3),
             ],
             getattr(state, "bus", None),
             capability_policy=policy,
