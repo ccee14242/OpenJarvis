@@ -96,7 +96,8 @@ class Speaker:
         self._prepare = prepare or (lambda t: t)
         self._stop = stop or _stop_playback
         self._lock = threading.Lock()
-        self._io_lock = threading.Lock()
+        self._synth_lock = threading.Lock()
+        self._play_lock = threading.Lock()
         self._gen = 0
         self._suppress = False
         self._failures = 0
@@ -145,7 +146,7 @@ class Speaker:
             thread.join(timeout)
 
     def warm_up(self, sentence: str = "Yes, sir?") -> None:
-        with self._io_lock:
+        with self._synth_lock:
             try:
                 self._synth(sentence)
             except Exception:
@@ -156,22 +157,71 @@ class Speaker:
             return gen == self._gen
 
     def _run(self, gen: int, sentences: list) -> None:
-        for sentence in sentences:
-            if not self._current(gen):
-                return
-            with self._io_lock:
-                if not self._current(gen):
+        """Make sentence N+1 in the background while sentence N plays."""
+        import queue as _queue
+
+        ready = _queue.Queue(maxsize=1)
+        halt = threading.Event()
+        done = object()
+        failed = object()
+
+        def put(item) -> bool:
+            while not halt.is_set() and self._current(gen):
+                try:
+                    ready.put(item, timeout=0.2)
+                    return True
+                except _queue.Full:
+                    continue
+            return False
+
+        def produce() -> None:
+            for sentence in sentences:
+                if halt.is_set() or not self._current(gen):
                     return
                 try:
-                    audio, rate = self._synth(sentence)
+                    with self._synth_lock:
+                        if halt.is_set() or not self._current(gen):
+                            return
+                        item = self._synth(sentence)
+                except Exception:
+                    log.warning("could not speak a sentence", exc_info=True)
+                    put(failed)
+                    return
+                if not put(item):
+                    return
+            put(done)
+
+        threading.Thread(
+            target=produce, name="jarvis-speaker-synth", daemon=True
+        ).start()
+        try:
+            while True:
+                try:
+                    item = ready.get(timeout=0.2)
+                except _queue.Empty:
                     if not self._current(gen):
                         return
-                    self._play(audio, rate)
+                    continue
+                if item is failed:
+                    self._failures += 1
+                    return
+                if item is done:
+                    return
+                if not self._current(gen):
+                    return
+                audio, rate = item
+                try:
+                    with self._play_lock:
+                        if not self._current(gen):
+                            return
+                        self._play(audio, rate)
                     self._failures = 0
                 except Exception:
                     self._failures += 1
-                    log.warning("could not speak a sentence", exc_info=True)
+                    log.warning("could not play a sentence", exc_info=True)
                     return
+        finally:
+            halt.set()
 
 
 class SpeakReplyMiddleware:
