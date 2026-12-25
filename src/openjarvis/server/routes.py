@@ -189,6 +189,7 @@ def _get_command_system(state):
         from openjarvis.tools.set_reminder import SetReminderTool
         from openjarvis.tools.switch_to_application import SwitchToApplicationTool
         from openjarvis.tools.time_tool import GetCurrentTimeTool
+        from openjarvis.tools.web_search import WebSearchTool
 
         executor = ToolExecutor(
             [
@@ -198,6 +199,7 @@ def _get_command_system(state):
                 SwitchToApplicationTool(),
                 SetReminderTool(),
                 FactMemoryTool(),
+                WebSearchTool(engine="duckduckgo", max_results=3),
             ],
             getattr(state, "bus", None),
             capability_policy=policy,
@@ -224,6 +226,28 @@ def _route_command_text(state, text):
     except Exception:
         logging.getLogger("openjarvis.server").debug(
             "Command routing failed", exc_info=True
+        )
+        return None
+
+
+def _search_command_text(state, text):
+    """("ask", prompt) or ("reply", sentence) for an explicit web-search command."""
+    import os as _os
+
+    if _os.environ.get("JARVIS_NO_ROUTER") == "1":
+        return None
+    if _os.environ.get("JARVIS_NO_SEARCH") == "1":
+        return None
+    try:
+        system = _get_command_system(state)
+        if system is None:
+            return None
+        from openjarvis.command_router import prepare_search
+
+        return prepare_search(system, text)
+    except Exception:
+        logging.getLogger("openjarvis.server").debug(
+            "Search routing failed", exc_info=True
         )
         return None
 
@@ -298,11 +322,19 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
     if not request_body.tools and request_body.messages and _is_local_client(request):
         _last = request_body.messages[-1]
         if _last.role == "user" and isinstance(_last.content, str):
-            _reply = await asyncio.to_thread(
-                _route_command_text, request.app.state, _last.content
+            _search = await asyncio.to_thread(
+                _search_command_text, request.app.state, _last.content
             )
-            if _reply is not None:
-                return _routed_reply(model, request_body, _reply)
+            if _search is not None and _search[0] == "reply":
+                return _routed_reply(model, request_body, _search[1])
+            if _search is not None:
+                _last.content = _search[1]
+            else:
+                _reply = await asyncio.to_thread(
+                    _route_command_text, request.app.state, _last.content
+                )
+                if _reply is not None:
+                    return _routed_reply(model, request_body, _reply)
 
     try:
         import os as _os, time as _time
@@ -556,6 +588,13 @@ def _record_completed_exchange(
     """Publish or submit a completed exchange without blocking a reply."""
     if not user_text:
         return
+    try:
+        from openjarvis.command_router import SEARCH_PROMPT_MARK
+
+        if user_text.lstrip().startswith(SEARCH_PROMPT_MARK):
+            return  # never turn web text into long-term memory
+    except Exception:
+        pass
     try:
         if bus is not None:
             from openjarvis.memory import publish_completed_exchange
