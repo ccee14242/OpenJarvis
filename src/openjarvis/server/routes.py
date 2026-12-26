@@ -252,6 +252,45 @@ def _search_command_text(state, text):
         return None
 
 
+def _trim_history_by_chars(messages, budget, step):
+    """Keep the newest messages within a character budget, sliding in steps.
+
+    The window start only moves when the conversation has grown by *step*
+    characters, so the start of the prompt stays identical for several turns
+    and the model's prompt cache keeps working. Leading system messages are
+    always kept, the window always starts at a user message, and the newest
+    message is never dropped.
+    """
+
+    def _get(m, key):
+        return m.get(key) if isinstance(m, dict) else getattr(m, key, None)
+
+    msgs = list(messages)
+    roles = [_get(m, "role") for m in msgs]
+    if not msgs or any(r not in ("system", "user", "assistant") for r in roles):
+        return messages
+    lead = 0
+    while lead < len(msgs) and roles[lead] == "system":
+        lead += 1
+    body = msgs[lead:]
+    if not body:
+        return messages
+    cum = [0]
+    for m in body:
+        content = _get(m, "content")
+        cum.append(cum[-1] + (len(content) if isinstance(content, str) else 0))
+    total = cum[-1]
+    if total <= budget + step:
+        return messages
+    target = ((total - budget) // step) * step
+    start = len(body) - 1
+    for i in range(len(body)):
+        if cum[i] >= target and _get(body[i], "role") == "user":
+            start = i
+            break
+    return msgs[:lead] + body[start:]
+
+
 def _routed_reply(model, req, content):
     """Wrap a routed command's reply in the normal chat response format."""
     usage = UsageInfo(prompt_tokens=0, completion_tokens=0, total_tokens=0)
@@ -362,6 +401,17 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                     _start += 1
                 _sys = [_m for _m in _all[:_start] if _role(_m) == 'system']
                 request_body.messages = _sys + _all[_start:]
+    except Exception:
+        pass
+    try:
+        import os as _os3
+
+        _budget = int(_os3.environ.get("JARVIS_HISTORY_CHARS", "0") or 0)
+        _step = int(_os3.environ.get("JARVIS_HISTORY_STEP", "0") or 0) or max(1, _budget // 2)
+        if _budget > 0 and not getattr(request_body, "tools", None):
+            request_body.messages = _trim_history_by_chars(
+                request_body.messages, _budget, _step
+            )
     except Exception:
         pass
     # Inject memory context into messages before dispatching
