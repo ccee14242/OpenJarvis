@@ -190,6 +190,7 @@ def _get_command_system(state):
         from openjarvis.tools.switch_to_application import SwitchToApplicationTool
         from openjarvis.tools.time_tool import GetCurrentTimeTool
         from openjarvis.tools.web_search import WebSearchTool
+        from openjarvis.tools.calculator import CalculatorTool
 
         executor = ToolExecutor(
             [
@@ -199,7 +200,7 @@ def _get_command_system(state):
                 SwitchToApplicationTool(),
                 SetReminderTool(),
                 FactMemoryTool(),
-                WebSearchTool(engine="youcom", max_results=3),
+                WebSearchTool(engine="youcom", max_results=3), CalculatorTool(),
             ],
             getattr(state, "bus", None),
             capability_policy=policy,

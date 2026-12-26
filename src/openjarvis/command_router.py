@@ -107,8 +107,153 @@ def _normalize_numbers(text: str) -> str:
     return text
 
 
+_MATH_CHARS = r"[\d.()+\-*/^\u00d7\u00f7=%]"
+_MATH_OPS = r"[+*/^\u00d7\u00f7=]"
+_DATE_LIKE = _re.compile(r"\d{1,4}(?:[/.\-]\d{1,4}){2}")
+
+
+def _spoken_math_token(tok: str) -> str:
+    m = _re.match(r"^(.*?)([.,;:!?]*)$", tok, _re.S)
+    core, tail = m.group(1), m.group(2)
+    if not core or not _re.fullmatch(_MATH_CHARS + "+", core):
+        return tok
+    if not _re.search(r"\d", core) or not _re.search(_MATH_OPS, core):
+        return tok
+    if _DATE_LIKE.fullmatch(core):
+        return tok
+    core = _re.sub(r"(?<=[\d)])-(?=[\d(])", " minus ", core)
+    core = _re.sub(r"(?<=[\d)])\(", " times (", core)
+    core = _re.sub(r"\)(?=[\d(])", ") times ", core)
+    core = core.replace("+", " plus ").replace("*", " times ").replace("\u00d7", " times ")
+    core = core.replace("/", " divided by ").replace("\u00f7", " divided by ")
+    core = core.replace("^", " to the power of ").replace("=", " equals ")
+    return core + tail
+
+
+def _spoken_math(text: str) -> str:
+    """Say math symbols as words so they are read aloud instead of skipped."""
+    if not text or not _re.search(r"\d", text):
+        return text
+    text = text.replace("\u2212", "-").replace("\u2013", "-")
+    text = "".join(
+        part if i % 2 else _spoken_math_token(part)
+        for i, part in enumerate(_re.split(r"(\s+)", text))
+    )
+    text = _re.sub(r"(?<=[\d)])\s*\+\s*(?=[\d(])", " plus ", text)
+    text = _re.sub(r"(?<=[\d)])\s+-\s+(?=[\d(])", " minus ", text)
+    text = _re.sub(r"(?<=\d)\s*\u00d7\s*(?=\d)", " times ", text)
+    text = _re.sub(r"(?<=\d)\s+x\s+(?=\d)", " times ", text)
+    text = _re.sub(r"(?<=\S)\s=\s(?=\S)", " equals ", text)
+    text = _re.sub(r"(?<![\w)])-(?=\d)", "negative ", text)
+    return _re.sub(r"[ \t]{2,}", " ", text)
+
+
+_CALC_PREFIX = _re.compile(
+    r"^(?:jarvis[\s,]+)?(?:(what(?:'s|\s+is)|calculate|compute|solve|evaluate"
+    r"|how\s+much\s+is)\s+)?(.+)$",
+    _re.I | _re.S,
+)
+_CALC_WORDS = (
+    (r"\bto\s+the\s+power\s+of\b", " ^ "),
+    (r"\bmultiplied\s+by\b", " * "),
+    (r"\btimes\b", " * "),
+    (r"\bdivided\s+by\b", " / "),
+    (r"\bover\b", " / "),
+    (r"\bplus\b", " + "),
+    (r"\bminus\b", " - "),
+    (r"\bnegative\s+(?=\d)", " -"),
+)
+_CALC_OK = _re.compile(r"[\d.()+\-*/^\s]+")
+
+
+def _calc_expression(text: str):
+    """Return (shown, expression) for plain arithmetic, else None."""
+    m = _CALC_PREFIX.match((text or "").strip())
+    if not m:
+        return None
+    has_prefix = bool(m.group(1))
+    shown = _re.sub(r"\s+", " ", m.group(2)).strip().rstrip("?.!= ").strip()
+    if not shown or len(shown) > 80:
+        return None
+    expr = shown
+    expr = expr.replace("\u2212", "-").replace("\u2013", "-")
+    expr = expr.replace("\u00d7", "*").replace("\u00f7", "/")
+    for pat, rep in _CALC_WORDS:
+        expr = _re.sub(pat, rep, expr, flags=_re.I)
+    expr = _re.sub(r"(?<=\d)\s*[xX]\s*(?=[\d(])", " * ", expr)
+    expr = expr.replace("**", "^").strip()
+    if not _CALC_OK.fullmatch(expr) or not _re.search(r"\d", expr):
+        return None
+    if _re.search(r"\d\s+\d", expr) or _re.search(r"\d\.\d*\.", expr):
+        return None
+    expr = _re.sub(r"(?<=[\d)])\s*\(", "*(", expr)
+    expr = _re.sub(r"\)\s*(?=[\d(])", ")*", expr)
+    strong = _re.search(r"[+*/(^]", expr)
+    if not strong and not _re.search(r"(?<=[\d)])\s*-\s*(?=[\d(.\-])", expr):
+        return None
+    if not has_prefix:
+        if _DATE_LIKE.fullmatch(expr.replace(" ", "")):
+            return None
+        if not strong and not _re.search(r"\s", shown):
+            return None
+        if _re.search(r"\d{9,}", shown):
+            return None
+    if expr.count("^") > 1 or _re.search(r"\^\s*[+\-]?\s*\(", expr):
+        return None
+    for e in _re.findall(r"\^\s*-?\s*(\d+(?:\.\d+)?)", expr):
+        if float(e) > 100:
+            return None
+    return shown, expr
+
+
+def _try_route_calc(system, text: str):
+    """Server-only: plain arithmetic goes to the audited calculator tool."""
+    found = _calc_expression(text)
+    if found is None:
+        return None
+    shown, expr = found
+    executor = getattr(system, "tool_executor", None)
+    if executor is None:
+        return None
+    try:
+        import json as _json
+
+        from openjarvis.core.types import ToolCall
+
+        result = executor.execute(
+            ToolCall(
+                id="voice_calc",
+                name="calculator",
+                arguments=_json.dumps({"expression": expr}),
+            )
+        )
+    except Exception:
+        return None
+    content = str(getattr(result, "content", "") or "")
+    if not getattr(result, "success", False):
+        if "division by zero" in content.lower():
+            return "I can't divide by zero, sir."
+        return None
+    try:
+        value = float(content)
+    except ValueError:
+        return None
+    if value != value or abs(value) == float("inf"):
+        return "I can't divide by zero, sir."
+    if abs(value) >= 1e15:
+        return None
+    if value == int(value):
+        out = str(int(value))
+    else:
+        out = ("%.4f" % round(value, 4)).rstrip("0").rstrip(".")
+        if out in ("", "-", "-0"):
+            out = "0"
+    return "%s is %s, sir." % (shown, out)
+
+
 def _speech_clean(text: str) -> str:
-    """Normalize numbers, then strip LaTeX/markdown artifacts, for TTS."""
+    """Say math symbols, normalize numbers, then strip LaTeX/markdown artifacts, for TTS."""
+    text = _spoken_math(text)
     text = _normalize_numbers(text)
     text = _LATEX_FRAC.sub(r"(\1) over (\2)", text)
     text = _LATEX_INLINE.sub(r"\1", text)
@@ -999,6 +1144,9 @@ def route_text(system, text: str):
     _mem = _try_route_memory(system, text)
     if _mem is not None:
         return _mem
+    _calc = _try_route_calc(system, text)
+    if _calc is not None:
+        return _calc
     reply = _try_route_command(system, text)
     if reply is not None:
         return reply
