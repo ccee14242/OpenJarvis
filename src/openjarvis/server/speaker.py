@@ -78,6 +78,60 @@ def split_sentences(text: str, max_chars: int = 240) -> list:
     return out
 
 
+_BREAK_WORDS = frozenset(
+    "and which that to by using with where when because while for into".split()
+)
+
+
+def _split_middle(text: str, max_words: int) -> list:
+    words = text.split()
+    if len(words) <= max_words + 2:
+        return [text]
+    mid = len(words) / 2.0
+    best = None
+    for i in range(4, len(words) - 3):
+        if words[i].lower().strip(",;:") in _BREAK_WORDS:
+            if best is None or abs(i - mid) < abs(best - mid):
+                best = i
+    if best is None:
+        return [text]
+    left = " ".join(words[:best])
+    right = " ".join(words[best:])
+    return _split_middle(left, max_words) + _split_middle(right, max_words)
+
+
+def _chunk_one(sentence: str, max_words: int) -> list:
+    if max_words <= 0 or len(sentence.split()) <= max_words:
+        return [sentence]
+    clauses = [c.strip() for c in re.split(r"(?<=[,;:])\s+", sentence) if c.strip()]
+    chunks = []
+    cur = ""
+    for clause in clauses:
+        cand = (cur + " " + clause).strip() if cur else clause
+        if cur and len(cand.split()) > max_words and len(cur.split()) >= 4:
+            chunks.append(cur)
+            cur = clause
+        else:
+            cur = cand
+    if cur:
+        if chunks and len(cur.split()) < 3:
+            chunks[-1] = chunks[-1] + " " + cur
+        else:
+            chunks.append(cur)
+    out = []
+    for chunk in chunks or [sentence]:
+        out.extend(_split_middle(chunk, max_words))
+    return out
+
+
+def chunk_for_speech(sentences: list, max_words: int = 14) -> list:
+    """Break long sentences into shorter pieces so the next piece is ready in time."""
+    out = []
+    for sentence in sentences:
+        out.extend(_chunk_one(sentence, max_words))
+    return out
+
+
 def _stop_playback() -> None:
     try:
         import sounddevice as sd
@@ -132,6 +186,11 @@ class Speaker:
         except Exception:
             prepared = text
         sentences = split_sentences(prepared)
+        try:
+            limit = int(os.environ.get("JARVIS_SPEAK_CHUNK_WORDS", "14"))
+        except ValueError:
+            limit = 14
+        sentences = chunk_for_speech(sentences, limit)
         if not sentences:
             return
         thread = threading.Thread(

@@ -596,6 +596,20 @@ def _record_completed_exchange(
     except Exception:
         pass
     try:
+        import os as _os_mem
+        import re as _re_mem
+
+        if _os_mem.environ.get("JARVIS_MEMORY_PERSONAL_ONLY", "1") != "0" and not (
+            _re_mem.search(
+                r"\b(?:i|i'm|i've|i'll|i'd|my|mine|me|we|our|ours|myself)\b",
+                user_text,
+                _re_mem.IGNORECASE,
+            )
+        ):
+            return  # nothing personal to remember: skip the slow extraction call
+    except Exception:
+        pass
+    try:
         if bus is not None:
             from openjarvis.memory import publish_completed_exchange
 
