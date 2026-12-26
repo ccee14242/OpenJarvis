@@ -346,6 +346,8 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
     """Handle chat completion requests (streaming and non-streaming)."""
     engine = request.app.state.engine
     agent = getattr(request.app.state, "agent", None)
+    import time as _tmod
+    _pt0 = _tmod.perf_counter()
     # A blank model (some clients send none) means the server's own model.
     model = request_body.model or getattr(request.app.state, "model", "") or ""
     if model and not request_body.model:
@@ -356,6 +358,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
         and (not request_body.stream or bool(getattr(agent, "_tools", None)))
     )
 
+    _pt1 = _tmod.perf_counter()
     # Commands the router recognises (open/close/switch apps, reminders, the
     # daily brief) run straight through the audited tool executor, with no
     # model involved. Anything else falls through to the agent unchanged.
@@ -376,6 +379,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                 if _reply is not None:
                     return _routed_reply(model, request_body, _reply)
 
+    _pt2 = _tmod.perf_counter()
     try:
         import os as _os, time as _time
         if _os.environ.get('JARVIS_LOG_REQUEST_SIZES'):
@@ -415,6 +419,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
             )
     except Exception:
         pass
+    _pt3 = _tmod.perf_counter()
     # Inject memory context into messages before dispatching
     config = getattr(request.app.state, "config", None)
     memory_backend = getattr(request.app.state, "memory_backend", None)
@@ -489,6 +494,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                 exc_info=True,
             )
 
+    _pt4 = _tmod.perf_counter()
     # Run complexity analysis on the last user message
     complexity_info = None
     query_text_for_complexity = ""
@@ -523,6 +529,23 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                 exc_info=True,
             )
 
+    try:
+        import os as _o4
+        _tdir = _o4.path.join(_o4.path.expanduser("~"), ".openjarvis")
+        if _o4.environ.get("JARVIS_LOG_TIMING") or _o4.path.exists(_o4.path.join(_tdir, "timing.on")):
+            import hashlib as _hl
+            _tm = [m for m in request_body.messages if isinstance(getattr(m, "content", None), str)]
+            _tchars = sum(len(m.content) for m in _tm)
+            _stext = "".join(m.content for m in _tm if getattr(m, "role", "") == "system")
+            _tsys = len(_stext)
+            _tsh = _hl.md5(_stext.encode("utf-8")).hexdigest()[:6]
+            _pt6 = _tmod.perf_counter()
+            with open(_o4.path.join(_tdir, "timing.log"), "a", encoding="utf-8") as _f4:
+                _f4.write("%s router=%.2f trim=%.2f memory=%.2f complexity=%.2f pre_dispatch=%.2f stream=%s server_agent=%s chars=%d sys=%d msgs=%d syshash=%s\n" % (
+                    _tmod.strftime("%H:%M:%S"), _pt2 - _pt1, _pt3 - _pt2, _pt4 - _pt3, _pt6 - _pt4, _pt6 - _pt0,
+                    bool(request_body.stream), bool(use_server_agent), _tchars, _tsys, len(request_body.messages), _tsh))
+    except Exception:
+        pass
     if request_body.stream:
         # When the client passes `tools`, stream the model's raw
         # OpenAI-compat function-calling decision directly from the engine
