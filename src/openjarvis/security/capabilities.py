@@ -282,6 +282,7 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "think": [],
     "user_profile_manage": [Capability.FILE_READ, Capability.FILE_WRITE],
     "web_search": [Capability.NETWORK_FETCH],
+    "open_meteo_weather": [Capability.NETWORK_FETCH],
 }
 
 _SAFE_BUILTIN_PROVENANCE = {

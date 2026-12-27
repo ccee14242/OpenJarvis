@@ -254,6 +254,73 @@ def _try_route_calc(system, text: str):
     return "%s is %s, sir." % (shown, out)
 
 
+def _try_route_weather(system, text: str):
+    """Server-only: weather questions go to the audited Open-Meteo tool."""
+    import json as _json
+    import re as _wre
+
+    t = " ".join((text or "").lower().split()).strip(" ?!.")
+    if not t or len(t.split()) > 14:
+        return None
+    if not _wre.search(
+        r"\b(weather|temperature|forecast|will it (rain|snow)"
+        r"|is it (raining|snowing|hot|cold|warm|sunny)"
+        r"|how (hot|cold|warm) is it|umbrella)\b",
+        t,
+    ):
+        return None
+    if _wre.search(
+        r"\b(write|story|poem|essay|explain|why|how does|how do|define|history"
+        r"|boil|boiling|melt|melting|oven|cpu|body|fever|convert|water|degrees)\b",
+        t,
+    ):
+        return None
+    if _wre.search(
+        r"\b(tomorrow|weekend|next week|this week|next month|monday|tuesday"
+        r"|wednesday|thursday|friday|saturday|sunday)\b",
+        t,
+    ):
+        return "I can only give today's weather, sir."
+    city = ""
+    m = _wre.search(
+        r"\b(?:in|for|at)\s+([\w .'-]{2,40}?)\s*(?:today|tonight|right now|now|please|later|$)",
+        t,
+    )
+    if m:
+        city = m.group(1).strip(" .'-")
+        if city in ("here", "there"):
+            return None
+        if city in ("today", "tonight", "now", "outside", "town", "work"):
+            city = ""
+        if city.startswith(("the ", "my ", "this ", "a ")):
+            city = ""
+    city = city.title()
+    executor = getattr(system, "tool_executor", None)
+    if executor is None:
+        return None
+    try:
+        from openjarvis.core.types import ToolCall
+
+        args = {"location": city} if city else {}
+        result = executor.execute(
+            ToolCall(
+                id="voice_weather",
+                name="open_meteo_weather",
+                arguments=_json.dumps(args),
+            )
+        )
+    except Exception:
+        return None
+    content = str(getattr(result, "content", "") or "").strip()
+    if getattr(result, "success", False) and content:
+        return content.rstrip(".") + ", sir."
+    if content.startswith("NO_LOCATION"):
+        return "Which city, sir? You can also set a home city in my settings."
+    if content.startswith("NOT_FOUND"):
+        return "I couldn't find a place called %s, sir." % (city or "that")
+    return "I can't reach the weather service right now, sir."
+
+
 def _speech_clean(text: str) -> str:
     """Say math symbols, normalize numbers, then strip LaTeX/markdown artifacts, for TTS."""
     text = _spoken_math(text)
@@ -1150,6 +1217,9 @@ def route_text(system, text: str):
     _calc = _try_route_calc(system, text)
     if _calc is not None:
         return _calc
+    _wx = _try_route_weather(system, text)
+    if _wx is not None:
+        return _wx
     reply = _try_route_command(system, text)
     if reply is not None:
         return reply
