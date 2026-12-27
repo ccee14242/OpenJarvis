@@ -132,7 +132,122 @@ def chunk_for_speech(sentences: list, max_words: int = 14) -> list:
     return out
 
 
+class _GaplessPlayer:
+    """One audio stream kept open between pieces, so clips run on with no device-open gap.
+
+    While a clip is playing, only the thread that writes to the stream ever aborts it;
+    other threads just flag the cancel, so the audio library is never used from two
+    threads at once.
+    """
+
+    IDLE_CLOSE = 2.0
+    BLOCK_SECONDS = 0.05
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._stream = None
+        self._key = None
+        self._epoch = 0
+        self._writing = False
+        self._last = 0.0
+
+    def _close_locked(self, abort: bool = False) -> None:
+        s = self._stream
+        self._stream = None
+        self._key = None
+        if s is None:
+            return
+        try:
+            (s.abort if abort else s.stop)()
+        except Exception:
+            pass
+        try:
+            s.close()
+        except Exception:
+            pass
+
+    def _close_if_idle(self, stamp: float) -> None:
+        with self._lock:
+            if self._writing or self._last != stamp:
+                return
+            self._close_locked()
+
+    def abort(self) -> None:
+        with self._lock:
+            self._epoch += 1
+            if not self._writing:
+                self._close_locked(abort=True)
+
+    def play(self, audio: bytes, rate: int) -> None:
+        import io as _io
+
+        import sounddevice as sd
+        import soundfile as sf
+
+        data, sr = sf.read(_io.BytesIO(audio), dtype="float32", always_2d=True)
+        with self._lock:
+            epoch = self._epoch
+            key = (int(sr), int(data.shape[1]))
+            if self._stream is not None and self._key != key:
+                self._close_locked()
+            if self._stream is None:
+                stream = sd.OutputStream(
+                    samplerate=int(sr), channels=int(data.shape[1]), dtype="float32"
+                )
+                stream.start()
+                self._stream, self._key = stream, key
+            stream = self._stream
+            self._writing = True
+            self._last = _mono()
+        block = max(1, int(int(sr) * self.BLOCK_SECONDS))
+        cancelled = False
+        error = None
+        try:
+            for i in range(0, len(data), block):
+                with self._lock:
+                    if epoch != self._epoch:
+                        cancelled = True
+                        break
+                stream.write(data[i : i + block])
+        except Exception as exc:
+            with self._lock:
+                cancelled = epoch != self._epoch
+            if not cancelled:
+                error = exc
+        stamp = None
+        with self._lock:
+            self._writing = False
+            if cancelled or epoch != self._epoch or error is not None:
+                self._close_locked(abort=True)
+            else:
+                stamp = self._last = _mono()
+        if error is not None:
+            raise error
+        if stamp is not None:
+            timer = threading.Timer(self.IDLE_CLOSE, self._close_if_idle, args=(stamp,))
+            timer.daemon = True
+            timer.start()
+
+_GAPLESS = _GaplessPlayer()
+
+
+def _play_gapless(audio, rate) -> None:
+    if os.environ.get("JARVIS_GAPLESS", "1") != "0":
+        try:
+            _GAPLESS.play(audio, rate)
+            return
+        except Exception:
+            log.debug("gapless playback failed; using the normal player", exc_info=True)
+    from openjarvis.speech.voice_io import play_wav
+
+    play_wav(audio, sample_rate=rate)
+
+
 def _stop_playback() -> None:
+    try:
+        _GAPLESS.abort()
+    except Exception:
+        pass
     try:
         import sounddevice as sd
 
@@ -165,6 +280,23 @@ def _tlog_start() -> None:
     _tlog("request")
 
 
+def _wav_seconds(audio) -> float:
+    try:
+        import io as _io
+        import wave as _w
+
+        with _w.open(_io.BytesIO(audio), "rb") as r:
+            return r.getnframes() / float(r.getframerate())
+    except Exception:
+        return 0.0
+
+
+def _mono() -> float:
+    import time as _t
+
+    return _t.monotonic()
+
+
 _PIECE_END = re.compile(r"(?<=[.!?])\s+")
 _CLAUSE_END = re.compile(r"[,;:](?=\s)")
 
@@ -189,7 +321,7 @@ def _sse_piece(line: bytes) -> str:
     return "".join(out)
 
 
-def _next_piece(rest: str, final: bool, first: bool = False, early: int = 0):
+def _next_piece(rest: str, final: bool, first: bool = False, early: int = 0, hungry: bool = False):
     """Next speakable piece of a growing reply: (piece, characters used, ends sentence)."""
     m = _PIECE_END.search(rest)
     if m:
@@ -198,6 +330,23 @@ def _next_piece(rest: str, final: bool, first: bool = False, early: int = 0):
         if rest.strip():
             return rest, len(rest), True
         return None
+    if hungry:
+        best = None
+        for cm in _CLAUSE_END.finditer(rest):
+            if len(rest[: cm.end()].split()) >= 4:
+                best = cm
+        if best is not None:
+            end = best.end()
+            while end < len(rest) and rest[end].isspace():
+                end += 1
+            return rest[: best.end()], end, False
+        spans = list(re.finditer(r"\S+", rest))
+        cut = None
+        for i in range(5, len(spans) - 1):
+            if spans[i].group().lower().strip(",;:.!?") in _BREAK_WORDS:
+                cut = spans[i].start()
+        if cut:
+            return rest[:cut], cut, False
     if first and early > 0:
         spans = list(re.finditer(r"\S+", rest))
         if len(spans) >= early:
@@ -210,7 +359,7 @@ def _next_piece(rest: str, final: bool, first: bool = False, early: int = 0):
             for i in range(early, len(spans) - 1):
                 if spans[i].group().lower().strip(",;:.!?") in _BREAK_WORDS:
                     return rest[: spans[i].start()], spans[i].start(), False
-    if len(rest.split()) >= 14:
+    if early > 0 and len(rest.split()) >= 14:
         for cm in _CLAUSE_END.finditer(rest):
             if len(rest[: cm.end()].split()) >= 6:
                 end = cm.end()
@@ -231,6 +380,9 @@ class _Feed:
         self._gen = gen
 
     def add(self, sentences) -> None:
+        sentences = list(sentences)
+        with self._speaker._lock:
+            self._speaker._unplayed += len(sentences)
         for s in sentences:
             self._q.put(s)
 
@@ -270,10 +422,14 @@ class Speaker:
         self._suppress = False
         self._failures = 0
         self._thread = None
+        self._unplayed = 0
+        self._play_until = 0.0
 
     def cancel(self) -> None:
         with self._lock:
             self._gen += 1
+            self._unplayed = 0
+            self._play_until = 0.0
         try:
             self._stop()
         except Exception:
@@ -323,6 +479,8 @@ class Speaker:
                 return None
             self._gen += 1
             gen = self._gen
+            self._unplayed = 0
+            self._play_until = 0.0
         feed = _Feed(self, gen)
         thread = threading.Thread(
             target=self._run, args=(gen, feed), name="jarvis-speaker", daemon=True
@@ -330,6 +488,11 @@ class Speaker:
         self._thread = thread
         thread.start()
         return feed
+
+    def starving(self, margin: float = 0.8) -> bool:
+        """True when everything queued has played (or nearly) and nothing else is waiting."""
+        with self._lock:
+            return self._unplayed <= 0 and _mono() >= self._play_until - margin
 
     def join(self, timeout: float = 5.0) -> None:
         thread = self._thread
@@ -403,6 +566,9 @@ class Speaker:
                 if not self._current(gen):
                     return
                 audio, rate = item
+                with self._lock:
+                    self._unplayed = max(0, self._unplayed - 1)
+                    self._play_until = _mono() + _wav_seconds(audio)
                 try:
                     with self._play_lock:
                         if not self._current(gen):
@@ -501,7 +667,13 @@ class SpeakReplyMiddleware:
             early = 8
         while not state["off"] and not state["capped"]:
             rest = state["text"][state["emitted"]:]
-            found = _next_piece(rest, final, state["emitted"] == 0, early)
+            hungry = (
+                not final
+                and state["feed"] is not None
+                and os.environ.get("JARVIS_SPEAK_ADAPTIVE", "1") != "0"
+                and speaker.starving()
+            )
+            found = _next_piece(rest, final, state["emitted"] == 0, early, hungry)
             if found is None:
                 break
             piece, used, ends = found
@@ -592,6 +764,32 @@ def silence_now() -> None:
         sp.suppress_next()
 
 
+def _reshape_wav(data: bytes, pitch: float, normalize: bool):
+    """Optionally even out loudness and lower the pitch (by a lower playback rate)."""
+    import array
+    import io as _io
+    import wave as _wave
+
+    with _wave.open(_io.BytesIO(data), "rb") as r:
+        prm = r.getparams()
+        frames = r.readframes(r.getnframes())
+    if normalize and prm.sampwidth == 2 and frames:
+        a = array.array("h")
+        a.frombytes(frames)
+        peak = max(1, max(abs(x) for x in a))
+        gain = 0.95 * 32767 / peak
+        a = array.array("h", (max(-32768, min(32767, int(x * gain))) for x in a))
+        frames = a.tobytes()
+    rate = int(prm.framerate * pitch)
+    out = _io.BytesIO()
+    with _wave.open(out, "wb") as w:
+        w.setnchannels(prm.nchannels)
+        w.setsampwidth(prm.sampwidth)
+        w.setframerate(rate)
+        w.writeframes(frames)
+    return out.getvalue(), rate
+
+
 def _build_piper_speaker() -> Speaker:
     """Fast offline voice (Piper); used only when JARVIS_TTS=piper."""
     import io
@@ -616,6 +814,18 @@ def _build_piper_speaker() -> Speaker:
     except ValueError:
         max_sentences = 2
     holder = {}
+    try:
+        pitch = min(1.3, max(0.7, float(os.environ.get("JARVIS_PIPER_PITCH", "1.0"))))
+    except ValueError:
+        pitch = 1.0
+    normalize = os.environ.get("JARVIS_PIPER_NORMALIZE", "1").strip() != "0"
+    cfg_cls = None
+    for _mod in ("piper_tts", "piper"):
+        try:
+            cfg_cls = getattr(__import__(_mod, fromlist=["SynthesisConfig"]), "SynthesisConfig")
+            break
+        except Exception:
+            continue
 
     def load():
         if "voice" not in holder:
@@ -624,18 +834,30 @@ def _build_piper_speaker() -> Speaker:
 
     def synth(sentence):
         voice = load()
+        kwargs = {}
+        if abs(pitch - 1.0) > 1e-6 and cfg_cls is not None:
+            try:
+                kwargs["syn_config"] = cfg_cls(length_scale=pitch)
+            except Exception:
+                kwargs = {}
         buf = io.BytesIO()
         with wave.open(buf, "wb") as wf:
             if hasattr(voice, "synthesize_wav"):
-                voice.synthesize_wav(sentence, wf)
+                try:
+                    voice.synthesize_wav(sentence, wf, **kwargs)
+                except TypeError:
+                    voice.synthesize_wav(sentence, wf)
             else:
                 voice.synthesize(sentence, wf)
         rate = getattr(getattr(voice, "config", None), "sample_rate", 22050)
-        return buf.getvalue(), rate
+        data = buf.getvalue()
+        if normalize or abs(pitch - 1.0) > 1e-6:
+            data, rate = _reshape_wav(data, pitch, normalize)
+        return data, rate
 
     def play(audio, rate):
         if audio:
-            play_wav(audio, sample_rate=rate)
+            _play_gapless(audio, rate)
 
     def prepare(text):
         return _truncate_for_voice(_speech_clean(text), max_sentences=max_sentences)
@@ -685,7 +907,7 @@ def _build_backend_speaker() -> Speaker:
 
     def play(audio, rate):
         if audio:
-            play_wav(audio, sample_rate=rate)
+            _play_gapless(audio, rate)
 
     def prepare(text):
         return _truncate_for_voice(_speech_clean(text), max_sentences=max_sentences)
