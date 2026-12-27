@@ -69,6 +69,12 @@ def _num(value: Any) -> Optional[int]:
         return None
 
 
+def _deg(n: int) -> str:
+    """Say a temperature: '1 degree', '58 degrees', 'minus 3 degrees'."""
+    word = "degree" if abs(n) == 1 else "degrees"
+    return ("minus %d %s" % (-n, word)) if n < 0 else ("%d %s" % (n, word))
+
+
 @ToolRegistry.register("open_meteo_weather")
 class OpenMeteoWeatherTool(BaseTool):
     """Look up the weather for a city (keyless, read-only)."""
@@ -137,7 +143,7 @@ class OpenMeteoWeatherTool(BaseTool):
             return ToolResult(tool_name=name, content="UNAVAILABLE", success=False)
         sky = _WMO.get(_num(cur.get("weather_code")), "")
         place = str(found.get("name") or city)
-        text = "It's %d degrees" % temp
+        text = "It's " + _deg(temp)
         if sky:
             text += " and " + sky
         text += " in " + place
@@ -145,7 +151,7 @@ class OpenMeteoWeatherTool(BaseTool):
         rain = _num((daily.get("precipitation_probability_max") or [None])[0])
         extras = []
         if high is not None:
-            extras.append("a high of %d" % high)
+            extras.append("a high of " + _deg(high).rsplit(" ", 1)[0])
         if rain is not None:
             extras.append("a %d percent chance of rain" % rain)
         if extras:
