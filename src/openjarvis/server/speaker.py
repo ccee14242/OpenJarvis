@@ -141,6 +141,120 @@ def _stop_playback() -> None:
         pass
 
 
+_T0 = [0.0]
+
+
+def _tlog(event: str) -> None:
+    """Opt-in timing line for tuning spoken replies (seconds and word counts only)."""
+    try:
+        home = os.path.join(os.path.expanduser("~"), ".openjarvis")
+        if not os.path.exists(os.path.join(home, "timing.on")):
+            return
+        import time as _t
+
+        with open(os.path.join(home, "timing.log"), "a", encoding="utf-8") as fh:
+            fh.write("speaker +%.2fs %s\n" % (_t.monotonic() - _T0[0], event))
+    except Exception:
+        pass
+
+
+def _tlog_start() -> None:
+    import time as _t
+
+    _T0[0] = _t.monotonic()
+    _tlog("request")
+
+
+_PIECE_END = re.compile(r"(?<=[.!?])\s+")
+_CLAUSE_END = re.compile(r"[,;:](?=\s)")
+
+
+def _sse_piece(line: bytes) -> str:
+    """Text carried by one complete SSE line, or an empty string."""
+    s = line.decode("utf-8", "replace").strip()
+    if not s.startswith("data:"):
+        return ""
+    data = s[5:].strip()
+    if not data or data == "[DONE]":
+        return ""
+    try:
+        obj = json.loads(data)
+    except ValueError:
+        return ""
+    out = []
+    for choice in obj.get("choices") or []:
+        piece = (choice.get("delta") or {}).get("content")
+        if isinstance(piece, str):
+            out.append(piece)
+    return "".join(out)
+
+
+def _next_piece(rest: str, final: bool, first: bool = False, early: int = 0):
+    """Next speakable piece of a growing reply: (piece, characters used, ends sentence)."""
+    m = _PIECE_END.search(rest)
+    if m:
+        return rest[: m.start()], m.end(), True
+    if final:
+        if rest.strip():
+            return rest, len(rest), True
+        return None
+    if first and early > 0:
+        spans = list(re.finditer(r"\S+", rest))
+        if len(spans) >= early:
+            for cm in _CLAUSE_END.finditer(rest):
+                if len(rest[: cm.end()].split()) >= max(3, early // 2):
+                    end = cm.end()
+                    while end < len(rest) and rest[end].isspace():
+                        end += 1
+                    return rest[: cm.end()], end, False
+            for i in range(early, len(spans) - 1):
+                if spans[i].group().lower().strip(",;:.!?") in _BREAK_WORDS:
+                    return rest[: spans[i].start()], spans[i].start(), False
+    if len(rest.split()) >= 14:
+        for cm in _CLAUSE_END.finditer(rest):
+            if len(rest[: cm.end()].split()) >= 6:
+                end = cm.end()
+                while end < len(rest) and rest[end].isspace():
+                    end += 1
+                return rest[: cm.end()], end, False
+    return None
+
+
+class _Feed:
+    """Sentences for a reply that is still being written."""
+
+    def __init__(self, speaker, gen):
+        import queue as _q
+
+        self._q = _q.Queue()
+        self._speaker = speaker
+        self._gen = gen
+
+    def add(self, sentences) -> None:
+        for s in sentences:
+            self._q.put(s)
+
+    def close(self) -> None:
+        self._q.put(None)
+
+    def __iter__(self):
+        import queue as _q
+
+        idle = 0.0
+        while True:
+            try:
+                item = self._q.get(timeout=0.2)
+            except _q.Empty:
+                idle += 0.2
+                if idle > 120 or not self._speaker._current(self._gen):
+                    return
+                continue
+            if item is None:
+                return
+            idle = 0.0
+            yield item
+
+
 class Speaker:
     """Speaks text one sentence at a time; a newer request cancels an older one."""
 
@@ -199,6 +313,24 @@ class Speaker:
         self._thread = thread
         thread.start()
 
+    def open_stream(self):
+        """Start speaking a reply that is still being written; returns a feed or None."""
+        with self._lock:
+            if self._suppress:
+                self._suppress = False
+                return None
+            if self._failures >= 3:
+                return None
+            self._gen += 1
+            gen = self._gen
+        feed = _Feed(self, gen)
+        thread = threading.Thread(
+            target=self._run, args=(gen, feed), name="jarvis-speaker", daemon=True
+        )
+        self._thread = thread
+        thread.start()
+        return feed
+
     def join(self, timeout: float = 5.0) -> None:
         thread = self._thread
         if thread is not None:
@@ -241,7 +373,9 @@ class Speaker:
                     with self._synth_lock:
                         if halt.is_set() or not self._current(gen):
                             return
+                        _tlog("synth_start words=%d" % len(sentence.split()))
                         item = self._synth(sentence)
+                        _tlog("synth_done")
                 except Exception:
                     log.warning("could not speak a sentence", exc_info=True)
                     put(failed)
@@ -273,7 +407,9 @@ class Speaker:
                     with self._play_lock:
                         if not self._current(gen):
                             return
+                        _tlog("play_start")
                         self._play(audio, rate)
+                        _tlog("play_done")
                     self._failures = 0
                 except Exception:
                     self._failures += 1
@@ -311,7 +447,12 @@ class SpeakReplyMiddleware:
             self.speaker.cancel()
         except Exception:
             pass
-        state = {"status": 200, "ctype": "", "buf": bytearray()}
+        _tlog_start()
+        state = {
+            "status": 200, "ctype": "", "buf": bytearray(), "stream": False,
+            "raw": bytearray(), "text": "", "emitted": 0, "count": 0,
+            "feed": None, "off": False, "capped": False,
+        }
 
         async def tap(message):
             kind = message.get("type")
@@ -320,18 +461,115 @@ class SpeakReplyMiddleware:
                 for key, value in message.get("headers") or []:
                     if bytes(key).lower() == b"content-type":
                         state["ctype"] = bytes(value).decode("latin-1")
+                        state["stream"] = (
+                            "event-stream" in state["ctype"].lower()
+                            and os.environ.get("JARVIS_SPEAK_STREAM", "1") != "0"
+                        )
             elif kind == "http.response.body":
                 chunk = message.get("body") or b""
+                if not state.get("seen"):
+                    state["seen"] = True
+                    _tlog("first_chunk")
                 room = _MAX_CAPTURE - len(state["buf"])
                 if room > 0:
                     state["buf"].extend(chunk[:room])
+                if state["stream"] and state["status"] == 200 and not state["off"]:
+                    try:
+                        self._stream_chunk(state, chunk)
+                    except Exception:
+                        state["off"] = True
+                        log.debug("could not stream speech", exc_info=True)
             await send(message)
             if kind == "http.response.body" and not message.get("more_body", False):
                 self._finish(state)
 
         await self.app(scope, receive, tap)
 
+    def _stream_emit(self, state, final: bool) -> None:
+        speaker = self.speaker
+        try:
+            cap = max(1, int(getattr(speaker, "max_sentences", 2) or 2))
+        except (TypeError, ValueError):
+            cap = 2
+        try:
+            limit = int(os.environ.get("JARVIS_SPEAK_CHUNK_WORDS", "14"))
+        except ValueError:
+            limit = 14
+        try:
+            early = int(os.environ.get("JARVIS_SPEAK_FIRST_WORDS", "8"))
+        except ValueError:
+            early = 8
+        while not state["off"] and not state["capped"]:
+            rest = state["text"][state["emitted"]:]
+            found = _next_piece(rest, final, state["emitted"] == 0, early)
+            if found is None:
+                break
+            piece, used, ends = found
+            state["emitted"] += used
+            piece = piece.strip()
+            if not piece:
+                continue
+            if state["feed"] is None:
+                state["feed"] = speaker.open_stream()
+                if state["feed"] is None:
+                    state["off"] = True
+                    break
+            try:
+                prepared = speaker._prepare(piece)
+            except Exception:
+                prepared = piece
+            sentences = chunk_for_speech(split_sentences(prepared), limit)
+            if sentences:
+                _tlog("piece words=%d chunks=%d ends=%s" % (len(piece.split()), len(sentences), ends))
+                state["feed"].add(sentences)
+            if ends:
+                state["count"] += 1
+                if state["count"] >= cap:
+                    state["capped"] = True
+                    state["feed"].close()
+
+    def _stream_chunk(self, state, chunk: bytes) -> None:
+        buf = state["raw"]
+        buf.extend(chunk)
+        while True:
+            nl = buf.find(b"\n")
+            if nl < 0:
+                break
+            line = bytes(buf[:nl])
+            del buf[: nl + 1]
+            piece = _sse_piece(line)
+            if piece:
+                state["text"] += piece
+        self._stream_emit(state, False)
+
+    def _stream_finish(self, state) -> bool:
+        feed = state["feed"]
+        if state["off"] or state["status"] != 200:
+            if feed is not None:
+                feed.close()
+            return True
+        if state["raw"]:
+            piece = _sse_piece(bytes(state["raw"]))
+            if piece:
+                state["text"] += piece
+            state["raw"].clear()
+        if not state["text"] and feed is None:
+            return False
+        self._stream_emit(state, True)
+        if state["feed"] is not None:
+            state["feed"].close()
+        return True
+
     def _finish(self, state) -> None:
+        _tlog("reply_done")
+        if state.get("stream"):
+            try:
+                if self._stream_finish(state):
+                    return
+            except Exception:
+                log.debug("could not finish streamed speech", exc_info=True)
+                if state.get("feed") is not None:
+                    return
         if state["status"] != 200:
             return
         try:
@@ -354,7 +592,65 @@ def silence_now() -> None:
         sp.suppress_next()
 
 
+def _build_piper_speaker() -> Speaker:
+    """Fast offline voice (Piper); used only when JARVIS_TTS=piper."""
+    import io
+    import wave
+
+    from openjarvis.command_router import _speech_clean, _truncate_for_voice
+    from openjarvis.speech.voice_io import play_wav
+
+    try:
+        from piper_tts import PiperVoice
+    except ImportError:
+        from piper import PiperVoice
+
+    default = os.path.join(
+        os.path.expanduser("~"), ".openjarvis", "voices", "en_GB-alan-medium.onnx"
+    )
+    path = os.environ.get("JARVIS_PIPER_VOICE") or default
+    if not os.path.isfile(path):
+        raise FileNotFoundError("piper voice file not found: " + path)
+    try:
+        max_sentences = max(1, int(os.environ.get("JARVIS_SPEAK_SENTENCES", "2")))
+    except ValueError:
+        max_sentences = 2
+    holder = {}
+
+    def load():
+        if "voice" not in holder:
+            holder["voice"] = PiperVoice.load(path)
+        return holder["voice"]
+
+    def synth(sentence):
+        voice = load()
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            if hasattr(voice, "synthesize_wav"):
+                voice.synthesize_wav(sentence, wf)
+            else:
+                voice.synthesize(sentence, wf)
+        rate = getattr(getattr(voice, "config", None), "sample_rate", 22050)
+        return buf.getvalue(), rate
+
+    def play(audio, rate):
+        if audio:
+            play_wav(audio, sample_rate=rate)
+
+    def prepare(text):
+        return _truncate_for_voice(_speech_clean(text), max_sentences=max_sentences)
+
+    speaker = Speaker(synth=synth, play=play, prepare=prepare)
+    speaker.max_sentences = max_sentences
+    return speaker
+
+
 def _build_backend_speaker() -> Speaker:
+    if os.environ.get("JARVIS_TTS", "").strip().lower() == "piper":
+        try:
+            return _build_piper_speaker()
+        except Exception:
+            log.warning("piper voice unavailable; using the default voice", exc_info=True)
     from openjarvis.cli._voice_chat import VoiceSession
     from openjarvis.command_router import _speech_clean, _truncate_for_voice
     from openjarvis.core.config import load_config
@@ -394,7 +690,9 @@ def _build_backend_speaker() -> Speaker:
     def prepare(text):
         return _truncate_for_voice(_speech_clean(text), max_sentences=max_sentences)
 
-    return Speaker(synth=synth, play=play, prepare=prepare)
+    speaker = Speaker(synth=synth, play=play, prepare=prepare)
+    speaker.max_sentences = max_sentences
+    return speaker
 
 
 def install_speaker(app) -> bool:

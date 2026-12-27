@@ -119,6 +119,8 @@ def _spoken_math_token(tok: str) -> str:
         return tok
     if not _re.search(r"\d", core) or not _re.search(_MATH_OPS, core):
         return tok
+    if core.startswith("*") or core.endswith("*"):
+        return tok
     if _DATE_LIKE.fullmatch(core):
         return tok
     core = _re.sub(r"(?<=[\d)])-(?=[\d(])", " minus ", core)
@@ -134,6 +136,7 @@ def _spoken_math(text: str) -> str:
     """Say math symbols as words so they are read aloud instead of skipped."""
     if not text or not _re.search(r"\d", text):
         return text
+    text = _re.sub(r"(\*{1,3})([^\s*][^*\n]*?)\1", r"\2", text)
     text = text.replace("\u2212", "-").replace("\u2013", "-")
     text = "".join(
         part if i % 2 else _spoken_math_token(part)
