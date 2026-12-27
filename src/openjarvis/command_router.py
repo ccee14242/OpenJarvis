@@ -275,22 +275,23 @@ def _try_route_weather(system, text: str):
         t,
     ):
         return None
+    day = "tomorrow" if _wre.search(r"\btomorrow\b", t) else "today"
     if _wre.search(
-        r"\b(tomorrow|weekend|next week|this week|next month|monday|tuesday"
+        r"\b(weekend|next week|this week|next month|monday|tuesday"
         r"|wednesday|thursday|friday|saturday|sunday)\b",
         t,
     ):
-        return "I can only give today's weather, sir."
+        return "I can only give today's or tomorrow's weather, sir."
     city = ""
     m = _wre.search(
-        r"\b(?:in|for|at)\s+([\w .'-]{2,40}?)\s*(?:today|tonight|right now|now|please|later|$)",
+        r"\b(?:in|for|at)\s+([\w .'-]{2,40}?)\s*(?:today|tomorrow|tonight|right now|now|please|later|$)",
         t,
     )
     if m:
         city = m.group(1).strip(" .'-")
         if city in ("here", "there"):
             return None
-        if city in ("today", "tonight", "now", "outside", "town", "work"):
+        if city in ("today", "tomorrow", "tonight", "now", "outside", "town", "work"):
             city = ""
         if city.startswith(("the ", "my ", "this ", "a ")):
             city = ""
@@ -302,6 +303,8 @@ def _try_route_weather(system, text: str):
         from openjarvis.core.types import ToolCall
 
         args = {"location": city} if city else {}
+        if day == "tomorrow":
+            args["day"] = "tomorrow"
         result = executor.execute(
             ToolCall(
                 id="voice_weather",

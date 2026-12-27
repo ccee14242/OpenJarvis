@@ -1,4 +1,4 @@
-"""Current weather and today's outlook from Open-Meteo (no account or key).
+"""Current weather and today's or tomorrow's outlook from Open-Meteo (no key).
 
 Only a city name and its coordinates are sent to the service, never the
 user's message. The reply is one short sentence meant to be spoken.
@@ -75,6 +75,33 @@ def _deg(n: int) -> str:
     return ("minus %d %s" % (-n, word)) if n < 0 else ("%d %s" % (n, word))
 
 
+def _bare(n: int) -> str:
+    return _deg(n).rsplit(" ", 1)[0]
+
+
+def _rain(p: Optional[int]) -> Optional[str]:
+    if p is None:
+        return None
+    if p >= 70:
+        return "rain likely"
+    if p <= 5:
+        return "no rain expected"
+    return "a %d percent chance of rain" % p
+
+
+def _at(values: Any, i: int) -> Any:
+    try:
+        return values[i]
+    except (TypeError, IndexError, KeyError):
+        return None
+
+
+def _join(parts: list) -> str:
+    if len(parts) <= 1:
+        return "".join(parts)
+    return ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
 @ToolRegistry.register("open_meteo_weather")
 class OpenMeteoWeatherTool(BaseTool):
     """Look up the weather for a city (keyless, read-only)."""
@@ -86,7 +113,7 @@ class OpenMeteoWeatherTool(BaseTool):
     def spec(self) -> ToolSpec:
         return ToolSpec(
             name="open_meteo_weather",
-            description="Get the current weather and today's outlook for a city.",
+            description="Get the weather for a city, for today or tomorrow.",
             parameters={
                 "type": "object",
                 "properties": {
@@ -94,6 +121,10 @@ class OpenMeteoWeatherTool(BaseTool):
                     "units": {
                         "type": "string",
                         "description": "imperial or metric.",
+                    },
+                    "day": {
+                        "type": "string",
+                        "description": "today or tomorrow.",
                     },
                 },
             },
@@ -109,6 +140,8 @@ class OpenMeteoWeatherTool(BaseTool):
             )
         units = str(params.get("units") or default_units or "imperial").lower()
         imperial = units != "metric"
+        tomorrow = str(params.get("day") or "today").lower() == "tomorrow"
+        idx = 1 if tomorrow else 0
         try:
             geo = _get_json(
                 _GEO + "?" + urllib.parse.urlencode(
@@ -124,10 +157,13 @@ class OpenMeteoWeatherTool(BaseTool):
                 "latitude": found["latitude"],
                 "longitude": found["longitude"],
                 "current": "temperature_2m,weather_code",
-                "daily": "temperature_2m_max,precipitation_probability_max",
+                "daily": (
+                    "temperature_2m_max,temperature_2m_min,"
+                    "precipitation_probability_max,weather_code"
+                ),
                 "temperature_unit": "fahrenheit" if imperial else "celsius",
                 "timezone": "auto",
-                "forecast_days": 1,
+                "forecast_days": 2,
             }
             data = _get_json(_FORECAST + "?" + urllib.parse.urlencode(query))
         except Exception as exc:  # network down, bad reply, timeout
@@ -138,27 +174,45 @@ class OpenMeteoWeatherTool(BaseTool):
             )
         cur = data.get("current") or {}
         daily = data.get("daily") or {}
+        place = str(found.get("name") or city)
+        high = _num(_at(daily.get("temperature_2m_max"), idx))
+        low = _num(_at(daily.get("temperature_2m_min"), idx))
+        rain = _rain(_num(_at(daily.get("precipitation_probability_max"), idx)))
+        meta = {"city": place, "units": "imperial" if imperial else "metric"}
+        if tomorrow:
+            if high is None and low is None:
+                return ToolResult(
+                    tool_name=name, content="UNAVAILABLE", success=False
+                )
+            sky = _WMO.get(_num(_at(daily.get("weather_code"), idx)), "")
+            text = "Tomorrow in " + place
+            text += (" will be " + sky) if sky else ""
+            parts = []
+            if high is not None:
+                parts.append("a high of " + _bare(high))
+            if low is not None:
+                parts.append("a low of " + _bare(low))
+            if rain:
+                parts.append(rain)
+            text += (", with " if sky else " expect ") + _join(parts)
+            return ToolResult(
+                tool_name=name, content=text + ".", success=True, metadata=meta
+            )
         temp = _num(cur.get("temperature_2m"))
         if temp is None:
             return ToolResult(tool_name=name, content="UNAVAILABLE", success=False)
         sky = _WMO.get(_num(cur.get("weather_code")), "")
-        place = str(found.get("name") or city)
         text = "It's " + _deg(temp)
         if sky:
             text += " and " + sky
         text += " in " + place
-        high = _num((daily.get("temperature_2m_max") or [None])[0])
-        rain = _num((daily.get("precipitation_probability_max") or [None])[0])
-        extras = []
+        parts = []
         if high is not None:
-            extras.append("a high of " + _deg(high).rsplit(" ", 1)[0])
-        if rain is not None:
-            extras.append("a %d percent chance of rain" % rain)
-        if extras:
-            text += ", with " + " and ".join(extras)
+            parts.append("a high of " + _bare(high))
+        if rain:
+            parts.append(rain)
+        if parts:
+            text += ", with " + _join(parts)
         return ToolResult(
-            tool_name=name,
-            content=text + ".",
-            success=True,
-            metadata={"city": place, "units": "imperial" if imperial else "metric"},
+            tool_name=name, content=text + ".", success=True, metadata=meta
         )
