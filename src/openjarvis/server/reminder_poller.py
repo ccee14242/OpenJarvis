@@ -69,6 +69,20 @@ def reminder_text(reminder: dict, late_seconds: float) -> str:
     return text[:_MAX_TOAST_CHARS]
 
 
+def _speak_reminder(text: str) -> None:
+    """Say a due reminder aloud through the server's voice, if it is on."""
+    if os.environ.get("JARVIS_SPEAK_REMINDERS", "1") == "0":
+        return
+    try:
+        from openjarvis.server.speaker import get_speaker
+
+        speaker = get_speaker()
+        if speaker is not None:
+            speaker.speak(text)
+    except Exception:
+        logger.debug("Could not speak a reminder", exc_info=True)
+
+
 class ReminderPoller:
     def __init__(
         self,
@@ -80,6 +94,7 @@ class ReminderPoller:
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._retry_at: Dict[str, float] = {}
+        self._spoken: set = set()
 
     def start(self) -> bool:
         if os.environ.get("JARVIS_NO_APP_REMINDERS") == "1":
@@ -115,9 +130,14 @@ class ReminderPoller:
             if self._retry_at.get(r["id"], 0.0) > mono:
                 continue
             late = wall - float(r["due"])
-            if self._notify(reminder_text(r, late)):
+            text = reminder_text(r, late)
+            if r["id"] not in self._spoken:
+                self._spoken.add(r["id"])
+                _speak_reminder(text)
+            if self._notify(text):
                 delivered.append(r["id"])
                 self._retry_at.pop(r["id"], None)
+                self._spoken.discard(r["id"])
             else:
                 self._retry_at[r["id"]] = mono + RETRY_SECONDS
                 logger.warning("Could not show a toast for a due reminder; retrying")
