@@ -507,6 +507,103 @@ def _try_route_convert(system, text: str):
     return "%s %s is %s %s, sir." % (_conv_fmt(value), first, _conv_fmt(result), second)
 
 
+_STATUS_PHRASES = frozenset({
+    "status", "status report", "status check", "system status", "system check",
+    "system report", "diagnostic", "diagnostics", "how are your systems",
+    "how are your systems doing", "are all systems working",
+    "are all your systems working", "are your systems working",
+})
+
+
+def _status_model() -> str:
+    """Ask the local Ollama (loopback only) whether a model is loaded."""
+    import json as _json
+    import urllib.request as _url
+
+    try:
+        with _url.urlopen("http://127.0.0.1:11434/api/ps", timeout=1.5) as resp:
+            data = _json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return "down"
+    return "loaded" if (data.get("models") or []) else "idle"
+
+
+def _try_route_status(system, text: str):
+    """Server-only: one spoken health summary of the main parts."""
+    import re as _sre
+
+    t = " ".join((text or "").lower().split()).strip(" ?!.,")
+    t = _sre.sub(
+        r"^(?:(?:hey|hi|ok|okay)[\s,]+)?(?:jarvis[\s,]+)?(?:please[\s,]+)?"
+        r"(?:(?:run|do|give\s+me)\s+(?:a\s+)?)?",
+        "", t,
+    )
+    if t not in _STATUS_PHRASES:
+        return None
+    good, problems = [], []
+    try:
+        from openjarvis.server.speaker import get_speaker
+
+        speaker_on = get_speaker() is not None
+    except Exception:
+        speaker_on = False
+    (good if speaker_on else problems).append(
+        "the voice is on" if speaker_on else "the voice is off"
+    )
+    model = _status_model()
+    if model == "loaded":
+        good.append("the model is loaded")
+    elif model == "idle":
+        good.append("the model is resting, so the next answer will be slow")
+    else:
+        problems.append("the language model is not responding")
+    executor = getattr(system, "tool_executor", None)
+    if executor is not None:
+        ok = False
+        try:
+            import json as _json
+
+            from openjarvis.core.types import ToolCall
+
+            res = executor.execute(
+                ToolCall(
+                    id="voice_status",
+                    name="open_meteo_weather",
+                    arguments=_json.dumps({"location": "London"}),
+                )
+            )
+            ok = bool(getattr(res, "success", False))
+        except Exception:
+            ok = False
+        (good if ok else problems).append(
+            "weather is reachable" if ok else "the weather service is not reachable"
+        )
+    try:
+        from openjarvis.tools.set_reminder import load_reminders
+
+        count = len(load_reminders())
+        good.append(
+            "you have no reminders pending" if count == 0
+            else "you have %d reminder%s pending" % (count, "" if count == 1 else "s")
+        )
+    except Exception:
+        pass
+
+    def _join(parts):
+        if len(parts) <= 1:
+            return "".join(parts)
+        return ", ".join(parts[:-1]) + " and " + parts[-1]
+
+    if problems:
+        head = "Sir, I found %s: %s." % (
+            "a problem" if len(problems) == 1 else "%d problems" % len(problems),
+            _join(problems),
+        )
+        return head + (" Otherwise, " + _join(good) + "." if good else "")
+    sentence = _join(good)
+    return "All systems are working, sir. " + sentence[:1].upper() + sentence[1:] + "."
+
+
 def _speech_clean(text: str) -> str:
     """Say math symbols, normalize numbers, then strip LaTeX/markdown artifacts, for TTS."""
     text = _spoken_math(text)
@@ -1423,6 +1520,9 @@ def route_text(system, text: str):
     _cv = _try_route_convert(system, text)
     if _cv is not None:
         return _cv
+    _st = _try_route_status(system, text)
+    if _st is not None:
+        return _st
     reply = _try_route_command(system, text)
     if reply is not None:
         return reply
