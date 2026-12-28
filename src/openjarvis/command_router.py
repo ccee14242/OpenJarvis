@@ -324,6 +324,189 @@ def _try_route_weather(system, text: str):
     return "I can't reach the weather service right now, sir."
 
 
+_CONV_CACHE = {}
+_NUM_WORDS = {
+    "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+    "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
+    "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16,
+    "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20,
+    "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70,
+    "eighty": 80, "ninety": 90,
+}
+
+
+def _words_to_num(text: str):
+    toks = text.replace("-", " ").split()
+    neg = False
+    if toks and toks[0] in ("minus", "negative"):
+        neg, toks = True, toks[1:]
+    if not toks:
+        return None
+    total = cur = 0
+    for w in toks:
+        if w in _NUM_WORDS:
+            cur += _NUM_WORDS[w]
+        elif w == "hundred":
+            cur = max(cur, 1) * 100
+        elif w == "thousand":
+            total += max(cur, 1) * 1000
+            cur = 0
+        else:
+            return None
+    value = total + cur
+    return -value if neg else value
+
+
+def _conv_table():
+    if _CONV_CACHE:
+        return _CONV_CACHE
+    rows = [
+        ("len", 0.001, "millimeter", "millimeters", ["mm", "millimetre", "millimetres"]),
+        ("len", 0.01, "centimeter", "centimeters", ["cm", "centimetre", "centimetres"]),
+        ("len", 1.0, "meter", "meters", ["m", "metre", "metres"]),
+        ("len", 1000.0, "kilometer", "kilometers", ["km", "kilometre", "kilometres"]),
+        ("len", 0.0254, "inch", "inches", []),
+        ("len", 0.3048, "foot", "feet", ["ft"]),
+        ("len", 0.9144, "yard", "yards", ["yd", "yds"]),
+        ("len", 1609.344, "mile", "miles", ["mi"]),
+        ("mass", 0.001, "milligram", "milligrams", ["mg"]),
+        ("mass", 1.0, "gram", "grams", ["g"]),
+        ("mass", 1000.0, "kilogram", "kilograms", ["kg", "kilo", "kilos"]),
+        ("mass", 28.349523125, "ounce", "ounces", ["oz"]),
+        ("mass", 453.59237, "pound", "pounds", ["lb", "lbs"]),
+        ("mass", 1000000.0, "tonne", "tonnes", ["metric ton", "metric tons"]),
+        ("vol", 1.0, "milliliter", "milliliters", ["ml", "millilitre", "millilitres"]),
+        ("vol", 1000.0, "liter", "liters", ["l", "litre", "litres"]),
+        ("vol", 4.92892159375, "teaspoon", "teaspoons", ["tsp"]),
+        ("vol", 14.78676478125, "tablespoon", "tablespoons", ["tbsp"]),
+        ("vol", 29.5735295625, "fluid ounce", "fluid ounces", ["fl oz", "floz"]),
+        ("vol", 236.5882365, "cup", "cups", []),
+        ("vol", 473.176473, "pint", "pints", []),
+        ("vol", 946.352946, "quart", "quarts", []),
+        ("vol", 3785.411784, "gallon", "gallons", []),
+        ("speed", 1000.0 / 3600.0, "kilometer per hour", "kilometers per hour",
+         ["km/h", "kph", "kmh", "km per hour", "kilometre per hour", "kilometres per hour"]),
+        ("speed", 0.44704, "mile per hour", "miles per hour", ["mph"]),
+        ("speed", 1.0, "meter per second", "meters per second", ["m/s", "mps"]),
+        ("speed", 0.514444, "knot", "knots", ["kt", "kts"]),
+        ("time", 1.0, "second", "seconds", ["sec", "secs"]),
+        ("time", 60.0, "minute", "minutes", ["min", "mins"]),
+        ("time", 3600.0, "hour", "hours", ["hr", "hrs"]),
+        ("time", 86400.0, "day", "days", []),
+        ("time", 604800.0, "week", "weeks", []),
+        ("data", 1.0, "byte", "bytes", []),
+        ("data", 1e3, "kilobyte", "kilobytes", ["kb"]),
+        ("data", 1e6, "megabyte", "megabytes", ["mb"]),
+        ("data", 1e9, "gigabyte", "gigabytes", ["gb"]),
+        ("data", 1e12, "terabyte", "terabytes", ["tb"]),
+        ("temp", "c", "degree Celsius", "degrees Celsius",
+         ["c", "celsius", "centigrade", "degrees celsius", "degree celsius", "degrees c"]),
+        ("temp", "f", "degree Fahrenheit", "degrees Fahrenheit",
+         ["f", "fahrenheit", "degrees fahrenheit", "degree fahrenheit", "degrees f"]),
+        ("temp", "k", "kelvin", "kelvin", ["k", "kelvins"]),
+    ]
+    for dim, factor, one, many, aliases in rows:
+        info = (dim, factor, one, many)
+        for key in [one.lower(), many.lower()] + aliases:
+            _CONV_CACHE.setdefault(key, info)
+    return _CONV_CACHE
+
+
+def _conv_unit(text: str):
+    u = " ".join((text or "").replace("\u00b0", " ").split())
+    for lead in ("a ", "an ", "the ", "one ", "of "):
+        if u.startswith(lead):
+            u = u[len(lead):]
+    return _conv_table().get(u)
+
+
+def _conv_fmt(v: float) -> str:
+    if abs(v - round(v)) < 1e-9 * max(1.0, abs(v)):
+        return str(int(round(v)))
+    places = 2 if abs(v) >= 10 else (3 if abs(v) >= 1 else 4)
+    out = ("%." + str(places) + "f") % v
+    out = out.rstrip("0").rstrip(".")
+    if out in ("", "-", "-0"):
+        out = "%.3g" % v
+    return out
+
+
+def _conv_value(unit, v: float) -> float:
+    return v
+
+
+def _try_route_convert(system, text: str):
+    """Server-only: exact unit conversions, no model and no network."""
+    import re as _cre
+
+    t = " ".join((text or "").lower().replace("\u2019", "'").split()).strip(" ?!.,")
+    t = _cre.sub(r"\s+please$", "", t)
+    t = _cre.sub(
+        r"^(?:(?:hey|hi|ok|okay)[\s,]+)?(?:jarvis[\s,]+)?"
+        r"(?:(?:can|could|would|will)\s+you\s+)?(?:please[\s,]+)?",
+        "", t,
+    )
+    if not t or len(t.split()) > 12:
+        return None
+    words = "|".join(sorted(list(_NUM_WORDS) + ["hundred", "thousand"], key=len, reverse=True))
+    num = (
+        r"(?P<n>-?\d[\d,]*(?:\.\d+)?|(?:minus\s+|negative\s+)?(?:%s)(?:[\s-]+(?:%s))*)"
+        % (words, words)
+    )
+    unit = r"[a-z\u00b0/ ]+"
+    pats = [
+        r"^(?:convert\s+|whats\s+|what(?:'s|\s+is)\s+|how\s+much\s+is\s+)?" + num
+        + r"\s*(?P<u1>" + unit + r"?)\s+(?:to|into|in)\s+(?P<u2>" + unit + r")$",
+        r"^how\s+many\s+(?P<u2>" + unit + r"?)\s+(?:are\s+|is\s+)?(?:there\s+)?in\s+"
+        r"(?:" + num + r"\s*|(?:a|an|one)\s+)?(?P<u1>" + unit + r")$",
+        r"^how\s+many\s+(?P<u2>" + unit + r"?)\s+(?:is|are)\s+" + num
+        + r"\s*(?P<u1>" + unit + r")$",
+    ]
+    m = None
+    for pat in pats:
+        m = _cre.match(pat, t)
+        if m:
+            break
+    if not m:
+        return None
+    src, dst = _conv_unit(m.group("u1")), _conv_unit(m.group("u2"))
+    if src is None or dst is None:
+        return None
+    raw_n = m.groupdict().get("n")
+    if raw_n is None:
+        value = 1.0
+    elif _cre.match(r"^-?\d", raw_n):
+        try:
+            value = float(raw_n.replace(",", ""))
+        except ValueError:
+            return None
+    else:
+        value = _words_to_num(raw_n)
+        if value is None:
+            return None
+        value = float(value)
+    if abs(value) >= 1e12:
+        return None
+    if src[0] != dst[0]:
+        return "I can't convert %s to %s, sir." % (src[3], dst[3])
+    if src[0] == "temp":
+        celsius = {
+            "c": lambda x: x,
+            "f": lambda x: (x - 32.0) * 5.0 / 9.0,
+            "k": lambda x: x - 273.15,
+        }[src[1]](value)
+        result = {
+            "c": lambda x: x,
+            "f": lambda x: x * 9.0 / 5.0 + 32.0,
+            "k": lambda x: x + 273.15,
+        }[dst[1]](celsius)
+    else:
+        result = value * src[1] / dst[1]
+    first = src[2] if abs(value) == 1 else src[3]
+    second = dst[2] if abs(result) == 1 else dst[3]
+    return "%s %s is %s %s, sir." % (_conv_fmt(value), first, _conv_fmt(result), second)
+
+
 def _speech_clean(text: str) -> str:
     """Say math symbols, normalize numbers, then strip LaTeX/markdown artifacts, for TTS."""
     text = _spoken_math(text)
@@ -1237,6 +1420,9 @@ def route_text(system, text: str):
     _wx = _try_route_weather(system, text)
     if _wx is not None:
         return _wx
+    _cv = _try_route_convert(system, text)
+    if _cv is not None:
+        return _cv
     reply = _try_route_command(system, text)
     if reply is not None:
         return reply
