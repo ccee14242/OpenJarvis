@@ -690,7 +690,21 @@ def _brief_text(system) -> str:
         reminders = ""
     if reminders.startswith("No reminders"):
         reminders = "You have no reminders set."
-    return (text + " " + reminders).strip()
+    weather = ""
+    try:
+        import json as _json
+        from openjarvis.core.types import ToolCall
+
+        executor = getattr(system, "tool_executor", None)
+        if executor is not None:
+            res = executor.execute(
+                ToolCall(id="voice_brief_wx", name="open_meteo_weather", arguments=_json.dumps({}))
+            )
+            if res.success and str(res.content).strip():
+                weather = str(res.content).strip().rstrip(".") + "."
+    except Exception:
+        weather = ""
+    return " ".join(p for p in (text, weather, reminders) if p).strip()
 
 
 def _brief_state_path():
