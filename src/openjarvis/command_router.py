@@ -749,6 +749,82 @@ def _try_route_currency(system, text: str):
     return "%s %s is about %s %s, sir." % (_conv_fmt(amount), first, _conv_fmt(value), second)
 
 
+_NEWS_GENERAL = (
+    r"^(?:(?:what(?:'s|\s+is)|whats)\s+(?:in\s+)?the\s+(?:latest\s+|top\s+)?(?:news|headlines)"
+    r"|(?:give|tell|read)\s+me\s+(?:the\s+)?(?:latest\s+|top\s+)?(?:news|headlines)"
+    r"|(?:the\s+)?(?:latest|top)\s+(?:news|headlines)|news\s+headlines|headlines|any\s+news)"
+    r"(?:\s+today)?(?:\s+please)?$"
+)
+_NEWS_TOPIC = (
+    r"^(?:(?:what(?:'s|\s+is)\s+(?:in\s+)?the\s+|(?:give|tell|read)\s+me\s+(?:the\s+)?|any\s+|the\s+)?"
+    r"(?:latest\s+|top\s+)?(?:news|headlines)\s+(?:about|on|from|in)\s+"
+    r"(?P<t>[a-z0-9 .'&-]{2,40}?))(?:\s+today)?(?:\s+please)?$"
+)
+_NEWS_ORD = ["First", "Second", "Third", "Fourth", "Fifth"]
+
+
+def _try_route_news(system, text: str):
+    """Server-only: a few spoken headlines through the audited news tool."""
+    import json as _json
+    import re as _nre
+
+    t = " ".join((text or "").lower().replace("\u2019", "'").split()).strip(" ?!.,")
+    t = _nre.sub(
+        r"^(?:(?:hey|hi|ok|okay)[\s,]+)?(?:jarvis[\s,]+)?"
+        r"(?:(?:can|could|would|will)\s+you\s+)?(?:please[\s,]+)?",
+        "", t,
+    )
+    if not t or len(t.split()) > 10:
+        return None
+    topic = ""
+    m = _nre.match(_NEWS_TOPIC, t)
+    if m:
+        topic = m.group("t").strip(" .'&-")
+        if not topic or topic in ("today", "the world", "world"):
+            topic = ""
+        if topic.startswith(("the ", "my ")) and topic not in ("the world",):
+            topic = topic.split(" ", 1)[1]
+    elif not _nre.match(_NEWS_GENERAL, t):
+        return None
+    executor = getattr(system, "tool_executor", None)
+    if executor is None:
+        return None
+    try:
+        from openjarvis.core.types import ToolCall
+
+        args = {"topic": topic} if topic else {}
+        res = executor.execute(
+            ToolCall(id="voice_news", name="news_headlines", arguments=_json.dumps(args))
+        )
+    except Exception:
+        return None
+    content = str(getattr(res, "content", "") or "")
+    if not getattr(res, "success", False):
+        if content.startswith("NOT_FOUND"):
+            return "I couldn't find news about %s, sir." % (topic or "that")
+        return "I can't reach the news right now, sir."
+    try:
+        data = _json.loads(content)
+        items = data["items"][:5]
+    except Exception:
+        return "I can't reach the news right now, sir."
+    if topic:
+        head = "Here is the latest news about %s, sir." % topic.title()
+    else:
+        head = "Here are the top headlines from %s, sir." % data.get("label", "the news")
+    parts = [head]
+    for i, item in enumerate(items):
+        title = str(item.get("title", "")).strip().rstrip(" .")
+        source = str(item.get("source", "")).strip()
+        if source:
+            title = title.rstrip("?! ")
+        line = "%s, %s" % (_NEWS_ORD[i], title)
+        if source:
+            line += ", from %s" % source
+        parts.append(line if line.endswith(("?", "!")) else line + ".")
+    return " ".join(parts)
+
+
 def _speech_clean(text: str) -> str:
     """Say math symbols, normalize numbers, then strip LaTeX/markdown artifacts, for TTS."""
     text = _spoken_math(text)
@@ -1668,6 +1744,9 @@ def route_text(system, text: str):
     _cu = _try_route_currency(system, text)
     if _cu is not None:
         return _cu
+    _nw = _try_route_news(system, text)
+    if _nw is not None:
+        return _nw
     _st = _try_route_status(system, text)
     if _st is not None:
         return _st

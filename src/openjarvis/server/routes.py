@@ -193,6 +193,7 @@ def _get_command_system(state):
         from openjarvis.tools.calculator import CalculatorTool
         from openjarvis.tools.open_meteo_weather import OpenMeteoWeatherTool
         from openjarvis.tools.currency_convert import CurrencyConvertTool
+        from openjarvis.tools.news_headlines import NewsHeadlinesTool
 
         executor = ToolExecutor(
             [
@@ -205,6 +206,7 @@ def _get_command_system(state):
                 WebSearchTool(engine="youcom", max_results=3), CalculatorTool(),
                 OpenMeteoWeatherTool(),
                 CurrencyConvertTool(),
+                NewsHeadlinesTool(),
             ],
             getattr(state, "bus", None),
             capability_policy=policy,
