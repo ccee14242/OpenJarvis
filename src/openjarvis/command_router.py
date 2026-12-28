@@ -604,6 +604,151 @@ def _try_route_status(system, text: str):
     return "All systems are working, sir. " + sentence[:1].upper() + sentence[1:] + "."
 
 
+_CUR_NAMES = {}
+_CUR_DISPLAY = {
+    "USD": ("US dollar", "US dollars"), "EUR": ("euro", "euros"),
+    "GBP": ("British pound", "British pounds"), "JPY": ("yen", "yen"),
+    "CNY": ("yuan", "yuan"), "INR": ("Indian rupee", "Indian rupees"),
+    "ETB": ("Ethiopian birr", "Ethiopian birr"), "CHF": ("Swiss franc", "Swiss francs"),
+    "CAD": ("Canadian dollar", "Canadian dollars"),
+    "AUD": ("Australian dollar", "Australian dollars"),
+    "KES": ("Kenyan shilling", "Kenyan shillings"), "ZAR": ("rand", "rand"),
+    "NGN": ("naira", "naira"), "AED": ("dirham", "dirhams"),
+    "RUB": ("ruble", "rubles"), "KRW": ("won", "won"), "TRY": ("lira", "lira"),
+    "BRL": ("Brazilian real", "Brazilian reais"),
+    "SAR": ("Saudi riyal", "Saudi riyals"),
+    "EGP": ("Egyptian pound", "Egyptian pounds"),
+    "MXN": ("Mexican peso", "Mexican pesos"),
+    "NZD": ("New Zealand dollar", "New Zealand dollars"),
+    "SEK": ("Swedish krona", "Swedish kronor"),
+    "NOK": ("Norwegian krone", "Norwegian kroner"),
+    "DKK": ("Danish krone", "Danish kroner"), "PLN": ("zloty", "zloty"),
+}
+_CUR_WORDS = {
+    "USD": ["usd", "dollar", "dollars", "us dollar", "us dollars", "american dollar", "american dollars", "buck", "bucks"],
+    "EUR": ["eur", "euro", "euros"],
+    "GBP": ["gbp", "pound", "pounds", "pound sterling", "pounds sterling", "british pound", "british pounds", "sterling"],
+    "JPY": ["jpy", "yen", "japanese yen"],
+    "CNY": ["cny", "yuan", "renminbi", "rmb", "chinese yuan"],
+    "INR": ["inr", "rupee", "rupees", "indian rupee", "indian rupees"],
+    "ETB": ["etb", "birr", "ethiopian birr"],
+    "CHF": ["chf", "swiss franc", "swiss francs", "franc", "francs"],
+    "CAD": ["cad", "canadian dollar", "canadian dollars"],
+    "AUD": ["aud", "australian dollar", "australian dollars"],
+    "KES": ["kes", "kenyan shilling", "kenyan shillings"],
+    "ZAR": ["zar", "rand", "south african rand"],
+    "NGN": ["ngn", "naira", "nigerian naira"],
+    "AED": ["aed", "dirham", "dirhams"],
+    "RUB": ["rub", "ruble", "rubles", "rouble", "roubles"],
+    "KRW": ["krw", "won", "korean won"],
+    "TRY": ["try", "lira", "turkish lira"],
+    "BRL": ["brl", "brazilian real", "brazilian reais"],
+    "SAR": ["sar", "saudi riyal", "saudi riyals"],
+    "EGP": ["egp", "egyptian pound", "egyptian pounds"],
+    "MXN": ["mxn", "mexican peso", "mexican pesos"],
+    "NZD": ["nzd", "new zealand dollar", "new zealand dollars"],
+    "SEK": ["sek", "swedish krona", "swedish kronor"],
+    "NOK": ["nok", "norwegian krone", "norwegian kroner"],
+    "DKK": ["dkk", "danish krone", "danish kroner"],
+    "PLN": ["pln", "zloty"],
+}
+
+
+def _cur_code(text: str):
+    if not _CUR_NAMES:
+        for code, names in _CUR_WORDS.items():
+            for n in names:
+                _CUR_NAMES.setdefault(n, code)
+    u = " ".join((text or "").split())
+    for lead in ("a ", "an ", "the ", "one ", "of "):
+        if u.startswith(lead):
+            u = u[len(lead):]
+    return _CUR_NAMES.get(u)
+
+
+def _try_route_currency(system, text: str):
+    """Server-only: currency conversions through the audited rates tool."""
+    import json as _json
+    import re as _cre
+
+    t = " ".join((text or "").lower().split()).strip(" ?!.,")
+    t = _cre.sub(r"\s+please$", "", t)
+    t = _cre.sub(
+        r"^(?:(?:hey|hi|ok|okay)[\s,]+)?(?:jarvis[\s,]+)?"
+        r"(?:(?:can|could|would|will)\s+you\s+)?(?:please[\s,]+)?",
+        "", t,
+    )
+    if not t or len(t.split()) > 12:
+        return None
+    words = "|".join(sorted(list(_NUM_WORDS) + ["hundred", "thousand"], key=len, reverse=True))
+    num = (
+        r"(?P<n>\d[\d,]*(?:\.\d+)?|(?:%s)(?:[\s-]+(?:%s))*)" % (words, words)
+    )
+    unit = r"[a-z ]+"
+    pats = [
+        r"^(?:convert\s+|whats\s+|what(?:'s|\s+is)\s+|how\s+much\s+is\s+)?" + num
+        + r"\s*(?P<u1>" + unit + r"?)\s+(?:to|into|in)\s+(?P<u2>" + unit + r")$",
+        r"^how\s+many\s+(?P<u2>" + unit + r"?)\s+(?:is|are)\s+" + num
+        + r"\s*(?P<u1>" + unit + r")$",
+        r"^how\s+many\s+(?P<u2>" + unit + r"?)\s+(?:are\s+|is\s+)?(?:there\s+)?in\s+"
+        r"(?:" + num + r"\s*|(?:a|an|one)\s+)?(?P<u1>" + unit + r")$",
+    ]
+    m = None
+    for pat in pats:
+        m = _cre.match(pat, t)
+        if m:
+            break
+    if not m:
+        return None
+    src, dst = _cur_code(m.group("u1")), _cur_code(m.group("u2"))
+    if src is None or dst is None:
+        return None
+    raw_n = m.groupdict().get("n")
+    if raw_n is None:
+        amount = 1.0
+    elif raw_n[:1].isdigit():
+        try:
+            amount = float(raw_n.replace(",", ""))
+        except ValueError:
+            return None
+    else:
+        amount = _words_to_num(raw_n)
+        if amount is None:
+            return None
+        amount = float(amount)
+    if amount >= 1e12:
+        return None
+    executor = getattr(system, "tool_executor", None)
+    if executor is None:
+        return None
+    try:
+        from openjarvis.core.types import ToolCall
+
+        res = executor.execute(
+            ToolCall(
+                id="voice_currency",
+                name="currency_convert",
+                arguments=_json.dumps(
+                    {"amount": amount, "from_currency": src, "to_currency": dst}
+                ),
+            )
+        )
+    except Exception:
+        return None
+    content = str(getattr(res, "content", "") or "")
+    if not getattr(res, "success", False):
+        if content.startswith("NOT_FOUND"):
+            return "I don't have a rate for that currency, sir."
+        return "I can't reach the exchange rates right now, sir."
+    try:
+        value = float(_json.loads(content)["value"])
+    except Exception:
+        return "I can't reach the exchange rates right now, sir."
+    first = _CUR_DISPLAY[src][0] if amount == 1 else _CUR_DISPLAY[src][1]
+    second = _CUR_DISPLAY[dst][0] if abs(value) == 1 else _CUR_DISPLAY[dst][1]
+    return "%s %s is about %s %s, sir." % (_conv_fmt(amount), first, _conv_fmt(value), second)
+
+
 def _speech_clean(text: str) -> str:
     """Say math symbols, normalize numbers, then strip LaTeX/markdown artifacts, for TTS."""
     text = _spoken_math(text)
@@ -1520,6 +1665,9 @@ def route_text(system, text: str):
     _cv = _try_route_convert(system, text)
     if _cv is not None:
         return _cv
+    _cu = _try_route_currency(system, text)
+    if _cu is not None:
+        return _cu
     _st = _try_route_status(system, text)
     if _st is not None:
         return _st
