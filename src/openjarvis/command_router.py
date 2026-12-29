@@ -456,7 +456,7 @@ def _try_route_convert(system, text: str):
     unit = r"[a-z\u00b0/ ]+"
     pats = [
         r"^(?:convert\s+|whats\s+|what(?:'s|\s+is)\s+|how\s+much\s+is\s+)?" + num
-        + r"\s*(?P<u1>" + unit + r"?)\s+(?:to|into|in)\s+(?P<u2>" + unit + r")$",
+        + r"\s*(?P<u1>" + unit + r"?)\s+(?:in\s+(?:two|2)|in\s+to|into|to|too|two|2|in)\s+(?P<u2>" + unit + r")$",
         r"^how\s+many\s+(?P<u2>" + unit + r"?)\s+(?:are\s+|is\s+)?(?:there\s+)?in\s+"
         r"(?:" + num + r"\s*|(?:a|an|one)\s+)?(?P<u1>" + unit + r")$",
         r"^how\s+many\s+(?P<u2>" + unit + r"?)\s+(?:is|are)\s+" + num
@@ -687,7 +687,7 @@ def _try_route_currency(system, text: str):
     unit = r"[a-z ]+"
     pats = [
         r"^(?:convert\s+|whats\s+|what(?:'s|\s+is)\s+|how\s+much\s+is\s+)?" + num
-        + r"\s*(?P<u1>" + unit + r"?)\s+(?:to|into|in)\s+(?P<u2>" + unit + r")$",
+        + r"\s*(?P<u1>" + unit + r"?)\s+(?:in\s+(?:two|2)|in\s+to|into|to|too|two|2|in)\s+(?P<u2>" + unit + r")$",
         r"^how\s+many\s+(?P<u2>" + unit + r"?)\s+(?:is|are)\s+" + num
         + r"\s*(?P<u1>" + unit + r")$",
         r"^how\s+many\s+(?P<u2>" + unit + r"?)\s+(?:are\s+|is\s+)?(?:there\s+)?in\s+"
