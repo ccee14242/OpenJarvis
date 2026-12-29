@@ -244,6 +244,7 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "get_pending_actions": [Capability.MEMORY_READ],
     "get_current_time": [],
     "open_application": [],
+    "system_control": [],
     "close_application": [],
     "switch_to_application": [],
     "set_reminder": [],
@@ -293,6 +294,7 @@ _SAFE_BUILTIN_PROVENANCE = {
     "open_application": ("openjarvis.tools.open_application", "OpenApplicationTool"),
     "close_application": ("openjarvis.tools.close_application", "CloseApplicationTool"),
     "switch_to_application": ("openjarvis.tools.switch_to_application", "SwitchToApplicationTool"),
+    "system_control": ("openjarvis.tools.system_control", "SystemControlTool"),
     "set_reminder": ("openjarvis.tools.set_reminder", "SetReminderTool"),
     "think": ("openjarvis.tools.think", "ThinkTool"),
 }

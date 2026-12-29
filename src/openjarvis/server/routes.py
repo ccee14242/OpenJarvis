@@ -194,6 +194,7 @@ def _get_command_system(state):
         from openjarvis.tools.open_meteo_weather import OpenMeteoWeatherTool
         from openjarvis.tools.currency_convert import CurrencyConvertTool
         from openjarvis.tools.news_headlines import NewsHeadlinesTool
+        from openjarvis.tools.system_control import SystemControlTool
 
         executor = ToolExecutor(
             [
@@ -207,6 +208,7 @@ def _get_command_system(state):
                 OpenMeteoWeatherTool(),
                 CurrencyConvertTool(),
                 NewsHeadlinesTool(),
+                SystemControlTool(),
             ],
             getattr(state, "bus", None),
             capability_policy=policy,

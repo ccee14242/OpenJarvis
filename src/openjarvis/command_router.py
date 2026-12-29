@@ -825,6 +825,91 @@ def _try_route_news(system, text: str):
     return " ".join(parts)
 
 
+_SC_ACTIONS = {
+    "volume_up": ("Turn the volume up", "Volume up"),
+    "volume_down": ("Turn the volume down", "Volume down"),
+    "mute": ("Toggle mute", "Mute toggled"),
+    "play_pause": ("Play or pause the media", "Done"),
+    "next_track": ("Skip to the next track", "Skipped"),
+    "previous_track": ("Go back a track", "Previous track"),
+    "lock": ("Lock the screen", "Locking the screen"),
+}
+_SC_RULES = [
+    ("volume_up", r"turn\s+(?:the\s+)?(?:volume|sound)\s+up|turn\s+it\s+up|volume\s+up|(?:raise|increase)\s+the\s+volume|(?:make\s+it\s+)?louder"),
+    ("volume_down", r"turn\s+(?:the\s+)?(?:volume|sound)\s+down|turn\s+it\s+down|volume\s+down|(?:lower|decrease|reduce)\s+the\s+volume|(?:make\s+it\s+)?quieter"),
+    ("mute", r"(?:un)?mute\s+the\s+(?:sound|volume|audio|speakers|computer|laptop)"),
+    ("play_pause", r"(?:pause|resume|play)\s+the\s+(?:music|song|media|video|playback)|(?:pause|resume)\s+(?:music|playback)|play\s*/?\s*pause"),
+    ("next_track", r"(?:next|skip)\s+(?:the\s+|this\s+)?(?:song|track)|play\s+the\s+next\s+(?:song|track)"),
+    ("previous_track", r"(?:previous|last)\s+(?:song|track)|go\s+back\s+a\s+(?:song|track)|play\s+the\s+previous\s+(?:song|track)"),
+    ("lock", r"lock\s+(?:the|my)\s+(?:screen|computer|pc|laptop)"),
+]
+
+
+def _sc_parse(text: str):
+    """(action, steps) for an unambiguous system-control phrase, else None."""
+    import re as _sre
+
+    t = " ".join((text or "").lower().replace("\u2019", "'").split()).strip(" ?!.,")
+    t = _sre.sub(
+        r"^(?:(?:hey|hi|ok|okay)[\s,]+)?(?:jarvis[\s,]+)?"
+        r"(?:(?:can|could|would|will)\s+you\s+)?(?:please[\s,]+)?",
+        "", t,
+    )
+    t = _sre.sub(r"\s+please$", "", t)
+    if not t or len(t.split()) > 8:
+        return None
+    steps = 5
+    if _sre.search(r"\b(?:a\s+little|a\s+bit|slightly)$", t):
+        steps = 2
+    elif _sre.search(r"\ba\s+lot$", t):
+        steps = 10
+    t = _sre.sub(r"\s+(?:a\s+little(?:\s+bit)?|a\s+bit|slightly|a\s+lot)$", "", t)
+    for action, pattern in _SC_RULES:
+        if _sre.fullmatch(pattern, t):
+            return action, steps
+    return None
+
+
+def _try_route_system_control(system, text: str):
+    """Server-only: volume, media and lock, each behind a spoken yes/no."""
+    import json as _json
+    import os as _os
+
+    parsed = _sc_parse(text)
+    if parsed is None:
+        return None
+    action, steps = parsed
+    executor = getattr(system, "tool_executor", None)
+    if executor is None:
+        return None
+    ask, done = _SC_ACTIONS[action]
+
+    def _run():
+        from openjarvis.core.types import ToolCall
+
+        res = executor.execute(
+            ToolCall(
+                id="voice_control",
+                name="system_control",
+                arguments=_json.dumps({"action": action, "steps": steps}),
+            )
+        )
+        print(f"route: system_control({action}, {steps}) -> success={res.success} | {res.content}")
+        if not getattr(res, "success", False):
+            return "I couldn't do that, sir."
+        return done + ", sir."
+
+    skip = {s.strip() for s in _os.environ.get("JARVIS_NO_CONFIRM", "").split(",") if s.strip()}
+    if action in skip:
+        return _run()
+    _PENDING["item"] = {
+        "run": _run,
+        "expires": time.monotonic() + 30,
+        "declined": "Very well, sir. I won't do that.",
+    }
+    return "%s, sir? Say yes or no." % ask
+
+
 def _speech_clean(text: str) -> str:
     """Say math symbols, normalize numbers, then strip LaTeX/markdown artifacts, for TTS."""
     text = _spoken_math(text)
@@ -1728,7 +1813,7 @@ def route_text(system, text: str):
                 except Exception:
                     return "I couldn't do that, sir."
             if answer is False:
-                return "Very well, sir. I've left them as they are."
+                return pending.get("declined") or "Very well, sir. I've left them as they are."
     _mem = _try_route_memory(system, text)
     if _mem is not None:
         return _mem
@@ -1750,6 +1835,9 @@ def route_text(system, text: str):
     _st = _try_route_status(system, text)
     if _st is not None:
         return _st
+    _sc = _try_route_system_control(system, text)
+    if _sc is not None:
+        return _sc
     reply = _try_route_command(system, text)
     if reply is not None:
         return reply
