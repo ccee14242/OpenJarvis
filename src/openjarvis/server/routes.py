@@ -195,6 +195,7 @@ def _get_command_system(state):
         from openjarvis.tools.currency_convert import CurrencyConvertTool
         from openjarvis.tools.news_headlines import NewsHeadlinesTool
         from openjarvis.tools.system_control import SystemControlTool
+        from openjarvis.tools.activity_report import ActivityReportTool
 
         executor = ToolExecutor(
             [
@@ -209,6 +210,7 @@ def _get_command_system(state):
                 CurrencyConvertTool(),
                 NewsHeadlinesTool(),
                 SystemControlTool(),
+                ActivityReportTool(),
             ],
             getattr(state, "bus", None),
             capability_policy=policy,

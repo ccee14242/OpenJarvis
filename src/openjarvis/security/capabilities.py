@@ -245,6 +245,7 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "get_current_time": [],
     "open_application": [],
     "system_control": [],
+    "activity_report": [],
     "close_application": [],
     "switch_to_application": [],
     "set_reminder": [],
@@ -295,6 +296,7 @@ _SAFE_BUILTIN_PROVENANCE = {
     "close_application": ("openjarvis.tools.close_application", "CloseApplicationTool"),
     "switch_to_application": ("openjarvis.tools.switch_to_application", "SwitchToApplicationTool"),
     "system_control": ("openjarvis.tools.system_control", "SystemControlTool"),
+    "activity_report": ("openjarvis.tools.activity_report", "ActivityReportTool"),
     "set_reminder": ("openjarvis.tools.set_reminder", "SetReminderTool"),
     "think": ("openjarvis.tools.think", "ThinkTool"),
 }

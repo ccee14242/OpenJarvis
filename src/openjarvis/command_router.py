@@ -528,6 +528,140 @@ def _status_model() -> str:
     return "loaded" if (data.get("models") or []) else "idle"
 
 
+_ACTV_NAMES = {
+    "open_meteo_weather": "weather",
+    "news_headlines": "news",
+    "currency_convert": "currency",
+    "system_control": "system control",
+    "web_search": "web search",
+    "set_reminder": "reminders",
+    "get_current_time": "time checks",
+    "fact_memory": "memory",
+    "open_application": "opening apps",
+    "close_application": "closing apps",
+    "switch_to_application": "switching apps",
+    "calculator": "calculator",
+}
+_ACTV_REASONS = {"capability_denied": "not permitted", "rate_limited": "rate limited"}
+
+
+def _actv_name(tool):
+    return _ACTV_NAMES.get(tool) or str(tool).replace("_", " ")
+
+
+def _actv_join(parts):
+    if len(parts) <= 1:
+        return "".join(parts)
+    return ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+def _try_route_activity(system, text: str):
+    """Server-only: spoken read-back of recent tool activity (read-only)."""
+    import json as _json
+    import re as _are
+
+    t = " ".join((text or "").lower().split()).strip(" ?!.,")
+    t = _are.sub(
+        r"^(?:(?:hey|hi|ok|okay)[\s,]+)?(?:jarvis[\s,]+)?(?:please[\s,]+)?"
+        r"(?:(?:tell|show|give)\s+me\s+)?(?:an?\s+|the\s+)?",
+        "", t,
+    )
+    detail = bool(
+        _are.search(r"\b(?:in\s+detail|with\s+details?|details?|list\s+them)\b", t)
+    )
+    week = bool(
+        _are.search(
+            r"\b(?:this\s+week|(?:the\s+)?past\s+week|last\s+(?:7|seven)\s+days)\b", t
+        )
+    )
+    core = _are.sub(
+        r"\b(?:in\s+detail|with\s+details?|details?|list\s+them|today|so\s+far"
+        r"|this\s+week|(?:the\s+)?past\s+week|last\s+(?:7|seven)\s+days"
+        r"|lately|please)\b",
+        " ", t,
+    )
+    core = " ".join(core.split())
+    ask = _are.match(
+        r"^(?:what\s+(?:have\s+you\s+(?:done|been\s+(?:doing|up\s+to))|did\s+you\s+do)"
+        r"|(?:activity|audit)\s+(?:report|summary)|recent\s+activity"
+        r"|what\s+(?:actions|commands)\s+(?:have\s+you|did\s+you)\s+(?:run|take|taken))$",
+        core,
+    )
+    blk = _are.match(
+        r"^(?:(?:was|has|were)\s+(?:there\s+)?(?:any|anything)(?:\s+actions?)?"
+        r"\s+(?:been\s+)?(?:blocked|denied|refused)"
+        r"|what\s+(?:was|were|has\s+been)\s+(?:blocked|denied|refused))$",
+        core,
+    )
+    if not (ask or blk):
+        return None
+    executor = getattr(system, "tool_executor", None)
+    if executor is None:
+        return None
+    label = "this week" if week else "today"
+    try:
+        from openjarvis.core.types import ToolCall
+
+        res = executor.execute(
+            ToolCall(
+                id="voice_activity",
+                name="activity_report",
+                arguments=_json.dumps({"period": "week" if week else "today"}),
+            )
+        )
+        data = (
+            _json.loads(getattr(res, "content", "") or "{}")
+            if getattr(res, "success", False)
+            else None
+        )
+    except Exception:
+        data = None
+    if not data:
+        return "I couldn't read the activity log, sir."
+    blocked_n = int(data.get("blocked") or 0)
+    if blk:
+        items = data.get("blocked_items") or []
+        if not items:
+            return "Nothing has been blocked %s, sir." % label
+        shown = items if detail else items[:3]
+        parts = [
+            "%s (%s)" % (
+                _actv_name(i[0]),
+                _ACTV_REASONS.get(i[1], str(i[1]).replace("_", " ")),
+            )
+            for i in shown
+        ]
+        n = blocked_n or len(items)
+        if n > len(shown):
+            parts.append("%d more" % (n - len(shown)))
+        return "%d action%s blocked %s, sir: %s." % (
+            n, " was" if n == 1 else "s were", label, _actv_join(parts),
+        )
+    total = int(data.get("total") or 0)
+    if total == 0:
+        if blocked_n:
+            return "I haven't run anything %s, sir, but %d %s blocked." % (
+                label, blocked_n, "was" if blocked_n == 1 else "were",
+            )
+        return "I haven't run anything %s, sir." % label
+    by = data.get("by_tool") or []
+    shown = by if detail else by[:3]
+    parts = ["%s %d" % (_actv_name(n), c) for n, c in shown]
+    rest = sum(c for _n, c in by[len(shown):])
+    if rest:
+        parts.append("%d other" % rest)
+    failed = int(data.get("failed") or 0)
+    tail = ("none failed" if not failed else "%d failed" % failed) + " and " + (
+        "nothing was blocked" if not blocked_n
+        else "%d %s blocked" % (blocked_n, "was" if blocked_n == 1 else "were")
+    )
+    return "%s I ran %d action%s, sir: %s. %s." % (
+        "This week" if week else "Today",
+        total, "" if total == 1 else "s", _actv_join(parts),
+        tail[0].upper() + tail[1:],
+    )
+
+
 def _try_route_status(system, text: str):
     """Server-only: one spoken health summary of the main parts."""
     import re as _sre
@@ -1835,6 +1969,9 @@ def route_text(system, text: str):
     _st = _try_route_status(system, text)
     if _st is not None:
         return _st
+    _ac = _try_route_activity(system, text)
+    if _ac is not None:
+        return _ac
     _sc = _try_route_system_control(system, text)
     if _sc is not None:
         return _sc
