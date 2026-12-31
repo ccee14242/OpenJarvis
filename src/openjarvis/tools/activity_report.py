@@ -10,6 +10,7 @@ read those two row types from one fixed file.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -55,6 +56,40 @@ def _read_rows(since: float):
         ).fetchall()
     finally:
         con.close()
+
+
+def verify_chain() -> dict:
+    """Recompute the audit log's hash chain, read-only (same rule as AuditLogger).
+
+    Hashes every row to check the links, but returns only counts and the id of
+    the first broken row, never any row content.
+    """
+    path = _audit_path()
+    if not os.path.exists(path):
+        raise FileNotFoundError("audit log")
+    uri = Path(path).resolve().as_uri() + "?mode=ro"
+    con = sqlite3.connect(uri, uri=True, timeout=5)
+    try:
+        rows = con.execute(
+            "SELECT id, timestamp, event_type, findings_json, content_preview,"
+            " action_taken, row_hash, prev_hash FROM security_events ORDER BY id"
+        ).fetchall()
+    finally:
+        con.close()
+    expected_prev = ""
+    checked = skipped = 0
+    for rid, ts, etype, fj, preview, action, stored_hash, stored_prev in rows:
+        if not stored_hash:
+            skipped += 1
+            continue
+        hash_input = f"{stored_prev}|{ts}|{etype}|{fj}|{preview}|{action}"
+        computed = hashlib.sha256(hash_input.encode()).hexdigest()
+        if stored_prev != expected_prev or computed != stored_hash:
+            return {"intact": False, "rows": checked, "first_bad": rid, "skipped": skipped}
+        expected_prev = stored_hash
+        checked += 1
+    return {"intact": True, "rows": checked, "first_bad": None, "skipped": skipped}
+
 
 
 def summarize(rows) -> dict:
@@ -105,6 +140,7 @@ class ActivityReportTool(BaseTool):
                 "type": "object",
                 "properties": {
                     "period": {"type": "string", "enum": list(_PERIODS)},
+                    "action": {"type": "string", "enum": ["report", "verify"]},
                 },
             },
             category="system",
@@ -113,6 +149,17 @@ class ActivityReportTool(BaseTool):
 
     def execute(self, **params: Any) -> ToolResult:
         name = "activity_report"
+        if str(params.get("action") or "report").strip().lower() == "verify":
+            try:
+                return ToolResult(
+                    tool_name=name, content=json.dumps(verify_chain()), success=True
+                )
+            except Exception as exc:
+                return ToolResult(
+                    tool_name=name,
+                    content="UNAVAILABLE: %s" % type(exc).__name__,
+                    success=False,
+                )
         period = str(params.get("period") or "today").strip().lower()
         if period not in _PERIODS:
             period = "today"

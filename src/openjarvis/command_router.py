@@ -593,11 +593,47 @@ def _try_route_activity(system, text: str):
         r"|what\s+(?:was|were|has\s+been)\s+(?:blocked|denied|refused))$",
         core,
     )
-    if not (ask or blk):
+    chk = _are.match(
+        r"^(?:is\s+(?:the\s+)?(?:audit\s+)?log\s+(?:intact|safe|ok|okay|valid|secure)"
+        r"|has\s+(?:the\s+)?(?:audit\s+)?log\s+been\s+(?:tampered\s+with|altered|changed|modified)"
+        r"|(?:check|verify)\s+(?:the\s+)?audit\s+log(?:\s+integrity)?"
+        r"|(?:check|verify)\s+(?:the\s+)?integrity\s+of\s+the\s+audit\s+log)$",
+        core,
+    )
+    if not (ask or blk or chk):
         return None
     executor = getattr(system, "tool_executor", None)
     if executor is None:
         return None
+    if chk:
+        try:
+            from openjarvis.core.types import ToolCall
+
+            res = executor.execute(
+                ToolCall(
+                    id="voice_verify",
+                    name="activity_report",
+                    arguments=_json.dumps({"action": "verify"}),
+                )
+            )
+            data = (
+                _json.loads(getattr(res, "content", "") or "{}")
+                if getattr(res, "success", False)
+                else None
+            )
+        except Exception:
+            data = None
+        if not data:
+            return "I couldn't check the audit log, sir."
+        if data.get("intact"):
+            n = int(data.get("rows") or 0)
+            return "The audit log is intact, sir. %d row%s checked." % (
+                n, "" if n == 1 else "s",
+            )
+        return (
+            "Warning, sir. The audit log has been altered. "
+            "The first broken entry is number %s." % data.get("first_bad")
+        )
     label = "this week" if week else "today"
     try:
         from openjarvis.core.types import ToolCall
