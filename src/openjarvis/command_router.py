@@ -662,6 +662,221 @@ def _try_route_activity(system, text: str):
     )
 
 
+_TODO_NOUN = (
+    r"(?:(?:to[\s-]*do|todo|shopping|grocery|groceries)\s+)?(?:list|tasks?)"
+)
+_TODO_NUMS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+}
+_TODO_ORD = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight"]
+
+
+def _todo_number(x):
+    import re as _nre
+
+    m = _nre.match(
+        r"^(?:(?P<w>number|item|task|note)\s+)?"
+        r"(?P<n>\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|to|too|for)$",
+        x.strip(), _nre.I,
+    )
+    if not m:
+        return None
+    n = m.group("n").lower()
+    if n in ("to", "too", "for"):
+        if not m.group("w"):
+            return None
+        return {"to": 2, "too": 2, "for": 4}[n]
+    return int(n) if n.isdigit() else _TODO_NUMS[n]
+
+
+def _todo_payload(x):
+    import re as _pre
+
+    if _pre.match(r"^(?:the\s+)?(?:last|latest)(?:\s+(?:item|one|thing|note))?$", x, _pre.I):
+        return -1
+    n = _todo_number(x)
+    return n if n is not None else x
+
+
+def _todo_parse(text):
+    """(action, kind, payload) for a to-do or notes request, else None."""
+    import re as _tre
+
+    flags = _tre.I
+    s = " ".join((text or "").replace("\u2019", "'").split()).strip(" ?!.,")
+    s = _tre.sub(
+        r"^(?:(?:hey|hi|ok|okay)[\s,]+)?(?:jarvis[\s,]+)?"
+        r"(?:(?:can|could|would|will)\s+you\s+)?(?:please[\s,]+)?",
+        "", s, flags=flags,
+    )
+    s = _tre.sub(r"[\s,]+please$", "", s, flags=flags).strip()
+    if not s or len(s) > 260:
+        return None
+    noun = _TODO_NOUN
+    own = r"(?:my|the)\s+"
+    if _tre.match(r"^(?:clear|empty|wipe|erase|delete)\s+(?:all\s+)?(?:of\s+)?" + own + noun + "$", s, flags):
+        return ("clear", "task", None)
+    if _tre.match(r"^(?:clear|wipe|erase|delete)\s+(?:all\s+)?(?:of\s+)?" + own + "notes$", s, flags):
+        return ("clear", "note", None)
+    m = _tre.match(r"^(?:add|put)\s+(?P<x>.+?)\s+(?:to|on|onto|in|into)\s+" + own + noun + "$", s, flags)
+    if not m:
+        m = _tre.match(
+            r"^(?:add|create)\s+(?:a\s+)?(?:new\s+)?(?:task|to[\s-]*do|todo)\s*[:,]?\s+(?P<x>.+)$",
+            s, flags,
+        )
+    if m:
+        x = m.group("x").strip()
+        if x.lower() in ("it", "that", "this", "them", "something", "one"):
+            return None
+        return ("add", "task", x)
+    m = _tre.match(
+        r"^(?:(?:make|take|write|save|add)\s+(?:a\s+)?note(?:\s+that|\s+to\s+self)?"
+        r"|note\s+down)\s*[:,]?\s+(?P<x>.+)$",
+        s, flags,
+    )
+    if m:
+        return ("add", "note", m.group("x").strip())
+    shown = r"(?:what(?:'s|\s+is|\s+are)\s+(?:on\s+|in\s+)?|(?:read|show|tell|give)\s+(?:me\s+)?)" + own
+    if _tre.match("^" + shown + noun + "$", s, flags):
+        return ("list", "task", None)
+    if _tre.match("^" + shown + "notes$", s, flags):
+        return ("list", "note", None)
+    m = _tre.match(r"^(?:remove|delete)\s+(?:the\s+)?(?P<x>last|latest)\s+note$", s, flags)
+    if m:
+        return ("remove", "note", -1)
+    m = _tre.match(
+        r"^(?:remove|delete)\s+note\s+(?:number\s+)?"
+        r"(?P<x>\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten)$",
+        s, flags,
+    )
+    if m:
+        return ("remove", "note", _todo_number(m.group("x")))
+    m = _tre.match(
+        r"^(?:remove|delete|take)\s+(?P<x>.+?)\s+(?:from|off|on)\s+" + own + noun + "$",
+        s, flags,
+    )
+    if not m:
+        m = _tre.match(
+            r"^(?:cross|check|tick)\s+off\s+(?P<x>.+?)"
+            r"(?:\s+(?:from|off|on)\s+" + own + noun + ")?$",
+            s, flags,
+        )
+    if m:
+        return ("remove", "task", _todo_payload(m.group("x").strip()))
+    return None
+
+
+def _todo_error(err):
+    if err.startswith("FULL"):
+        return "Your list is full, sir."
+    if err.startswith("TOO_LONG"):
+        return "That is too long for one item, sir."
+    if err.startswith("NOT_FOUND"):
+        return "I couldn't find that, sir."
+    if err.startswith("AMBIGUOUS"):
+        return "That matches more than one item, sir. Say a little more of it."
+    return "I couldn't do that, sir."
+
+
+def _try_route_todo(system, text: str):
+    """Server-only: spoken to-do list and notes through the audited todo tool."""
+    import json as _json
+
+    parsed = _todo_parse(text)
+    if parsed is None:
+        return None
+    action, kind, payload = parsed
+    executor = getattr(system, "tool_executor", None)
+    if executor is None:
+        return None
+    word = "list" if kind == "task" else "notes"
+
+    def _call(act, **extra):
+        from openjarvis.core.types import ToolCall
+        from openjarvis.tools.todo_list import ROUTER_KEY
+
+        args = {"action": act, "kind": kind, "_router_key": ROUTER_KEY}
+        args.update(extra)
+        res = executor.execute(
+            ToolCall(id="voice_todo", name="todo_list", arguments=_json.dumps(args))
+        )
+        print(f"route: todo_list({act}, {kind}) -> success={getattr(res, 'success', False)}")
+        content = str(getattr(res, "content", "") or "")
+        if not getattr(res, "success", False):
+            return None, content
+        try:
+            return _json.loads(content), ""
+        except Exception:
+            return None, "BAD"
+
+    try:
+        if action == "list":
+            data, err = _call("list")
+            if data is None:
+                return _todo_error(err)
+            items = data.get("items") or []
+            if not items:
+                return "Your list is empty, sir." if kind == "task" else "You have no notes, sir."
+            n = len(items)
+            head = (
+                "You have %d item%s on your list, sir." % (n, "" if n == 1 else "s")
+                if kind == "task"
+                else "You have %d note%s, sir." % (n, "" if n == 1 else "s")
+            )
+            parts = [head]
+            for i, item in enumerate(items[:8]):
+                parts.append("%s, %s." % (_TODO_ORD[i], str(item).rstrip(" .")))
+            if n > 8:
+                parts.append("And %d more." % (n - 8))
+            return " ".join(parts)
+        if action == "add":
+            data, err = _call("add", text=payload)
+            if data is None:
+                return _todo_error(err)
+            if data.get("duplicate"):
+                return "That is already on your list, sir."
+            if kind == "note":
+                return "Noted, sir."
+            return "Added %s to your list, sir." % data.get("added", "that")
+        if action == "remove":
+            if isinstance(payload, int):
+                data, err = _call("remove", number=payload)
+            else:
+                data, err = _call("remove", text=payload)
+            if data is None:
+                return _todo_error(err)
+            if kind == "note":
+                return "Removed that note, sir."
+            return "Removed %s from your list, sir." % data.get("removed", "that")
+        # clear: ask for a spoken yes first
+        data, err = _call("list")
+        if data is None:
+            return _todo_error(err)
+        n = len(data.get("items") or [])
+        if n == 0:
+            return "Your list is already empty, sir." if kind == "task" else "You have no notes, sir."
+
+        def _run():
+            done, err2 = _call("clear")
+            if done is None:
+                return "I couldn't do that, sir."
+            c = int(done.get("cleared", 0))
+            return "Cleared %d %s, sir." % (c, ("item" if kind == "task" else "note") + ("" if c == 1 else "s"))
+
+        _PENDING["item"] = {
+            "run": _run,
+            "expires": time.monotonic() + 30,
+            "declined": "Very well, sir. I've left your %s as they are." % word
+            if kind == "note" else "Very well, sir. I've left your list as it is.",
+        }
+        return "Clear all %d %s from your %s, sir? Say yes or no." % (
+            n, ("item" if kind == "task" else "note") + ("" if n == 1 else "s"), word,
+        )
+    except Exception:
+        return "I couldn't do that, sir."
+
+
 def _try_route_status(system, text: str):
     """Server-only: one spoken health summary of the main parts."""
     import re as _sre
@@ -1969,6 +2184,9 @@ def route_text(system, text: str):
     _st = _try_route_status(system, text)
     if _st is not None:
         return _st
+    _td = _try_route_todo(system, text)
+    if _td is not None:
+        return _td
     _ac = _try_route_activity(system, text)
     if _ac is not None:
         return _ac
