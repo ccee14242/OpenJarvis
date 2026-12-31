@@ -913,6 +913,68 @@ def _try_route_todo(system, text: str):
         return "I couldn't do that, sir."
 
 
+def _try_route_autobrief(system, text: str):
+    """Server-only: turn the automatic morning briefing on or off by voice."""
+    import json as _json
+    import re as _bre
+
+    t = " ".join((text or "").lower().split()).strip(" ?!.,")
+    t = _bre.sub(
+        r"^(?:(?:hey|hi|ok|okay)[\s,]+)?(?:jarvis[\s,]+)?"
+        r"(?:(?:can|could|would|will)\s+you\s+)?(?:please[\s,]+)?",
+        "", t,
+    )
+    t = _bre.sub(r"[\s,]+please$", "", t)
+    noun = r"(?:(?:the|my)\s+)?(?:automatic\s+|auto\s+)?(?:morning|daily)\s+brief(?:ing)?"
+    m = _bre.match(r"^(?:turn|switch)\s+" + noun + r"\s+(?P<s>on|off)$", t)
+    if m:
+        act = m.group("s")
+    elif _bre.match(r"^(?:(?:turn|switch)\s+off|disable)\s+" + noun + "$", t):
+        act = "off"
+    elif _bre.match(r"^(?:(?:turn|switch)\s+on|enable)\s+" + noun + "$", t):
+        act = "on"
+    elif _bre.match(r"^is\s+" + noun + r"\s+(?:on|enabled|active|turned\s+on)$", t):
+        act = "status"
+    else:
+        return None
+    executor = getattr(system, "tool_executor", None)
+    if executor is None:
+        return None
+    try:
+        from openjarvis.core.types import ToolCall
+        from openjarvis.tools.auto_brief import ROUTER_KEY
+
+        res = executor.execute(
+            ToolCall(
+                id="voice_autobrief",
+                name="auto_brief",
+                arguments=_json.dumps({"action": act, "_router_key": ROUTER_KEY}),
+            )
+        )
+        print(f"route: auto_brief({act}) -> success={getattr(res, 'success', False)}")
+        if not getattr(res, "success", False):
+            return "I couldn't do that, sir."
+        enabled = bool(_json.loads(str(res.content)).get("enabled"))
+    except Exception:
+        return "I couldn't do that, sir."
+    if act == "off":
+        return (
+            "Very well, sir. I won't give the morning briefing on my own. "
+            "Say turn on the morning briefing to bring it back."
+        )
+    if act == "on":
+        return (
+            "Very well, sir. I'll give the morning briefing when you first log in, "
+            "between five and eleven in the morning."
+        )
+    if enabled:
+        return (
+            "Yes, sir. The morning briefing is on. It plays when you first log in "
+            "between five and eleven in the morning."
+        )
+    return "No, sir. The morning briefing is off."
+
+
 def _try_route_status(system, text: str):
     """Server-only: one spoken health summary of the main parts."""
     import re as _sre
@@ -1675,7 +1737,25 @@ def _brief_text(system) -> str:
                 weather = str(res.content).strip().rstrip(".") + "."
     except Exception:
         weather = ""
-    return " ".join(p for p in (text, weather, reminders) if p).strip()
+    todo = ""
+    try:
+        import json as _json
+        from openjarvis.core.types import ToolCall
+
+        executor = getattr(system, "tool_executor", None)
+        if executor is not None:
+            res = executor.execute(
+                ToolCall(id="voice_brief_todo", name="todo_list", arguments=_json.dumps({"action": "list"}))
+            )
+            if getattr(res, "success", False):
+                items = _json.loads(str(res.content)).get("items") or []
+                if items:
+                    shown = [str(i).rstrip(" .") for i in items[:5]]
+                    todo = "On your list: " + ", ".join(shown)
+                    todo += "." if len(items) <= 5 else ", and %d more." % (len(items) - 5)
+    except Exception:
+        todo = ""
+    return " ".join(p for p in (text, weather, reminders, todo) if p).strip()
 
 
 def _brief_state_path():
@@ -2220,6 +2300,9 @@ def route_text(system, text: str):
     _st = _try_route_status(system, text)
     if _st is not None:
         return _st
+    _ab = _try_route_autobrief(system, text)
+    if _ab is not None:
+        return _ab
     _td = _try_route_todo(system, text)
     if _td is not None:
         return _td

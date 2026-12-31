@@ -197,6 +197,7 @@ def _get_command_system(state):
         from openjarvis.tools.system_control import SystemControlTool
         from openjarvis.tools.activity_report import ActivityReportTool
         from openjarvis.tools.todo_list import TodoListTool
+        from openjarvis.tools.auto_brief import AutoBriefTool
 
         executor = ToolExecutor(
             [
@@ -213,6 +214,7 @@ def _get_command_system(state):
                 SystemControlTool(),
                 ActivityReportTool(),
                 TodoListTool(),
+                AutoBriefTool(),
             ],
             getattr(state, "bus", None),
             capability_policy=policy,

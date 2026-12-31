@@ -247,6 +247,7 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "system_control": [],
     "activity_report": [],
     "todo_list": [],
+    "auto_brief": [],
     "close_application": [],
     "switch_to_application": [],
     "set_reminder": [],
@@ -299,6 +300,7 @@ _SAFE_BUILTIN_PROVENANCE = {
     "system_control": ("openjarvis.tools.system_control", "SystemControlTool"),
     "activity_report": ("openjarvis.tools.activity_report", "ActivityReportTool"),
     "todo_list": ("openjarvis.tools.todo_list", "TodoListTool"),
+    "auto_brief": ("openjarvis.tools.auto_brief", "AutoBriefTool"),
     "set_reminder": ("openjarvis.tools.set_reminder", "SetReminderTool"),
     "think": ("openjarvis.tools.think", "ThinkTool"),
 }
