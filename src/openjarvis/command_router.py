@@ -975,6 +975,155 @@ def _try_route_autobrief(system, text: str):
     return "No, sir. The morning briefing is off."
 
 
+_DESK_LABELS = {
+    "downloads": "Downloads", "documents": "Documents", "desktop": "Desktop",
+    "pictures": "Pictures", "screenshots": "screenshots",
+}
+
+
+def _desk_parse(text):
+    """('screenshot'|'open_folder'|'open_file', argument) or None."""
+    import re as _dre
+
+    flags = _dre.I
+    s = " ".join((text or "").replace("\u2019", "'").split()).strip(" ?!.,")
+    s = _dre.sub(
+        r"^(?:(?:hey|hi|ok|okay)[\s,]+)?(?:jarvis[\s,]+)?"
+        r"(?:(?:can|could|would|will)\s+you\s+)?(?:please[\s,]+)?",
+        "", s, flags=flags,
+    )
+    s = _dre.sub(r"[\s,]+please$", "", s, flags=flags).strip()
+    if not s or len(s) > 120:
+        return None
+    if _dre.match(
+        r"^(?:(?:take|capture|grab|snap)\s+(?:an?\s+|the\s+|my\s+)?"
+        r"(?:screenshot|screen\s*shot|screen\s*capture)|screenshot)$",
+        s, flags,
+    ):
+        return ("screenshot", None)
+    m = _dre.match(
+        r"^(?:open|show(?:\s+me)?|go\s+to)\s+(?:(?:my|the)\s+)?"
+        r"(?P<f>downloads|documents|desktop|pictures|screenshots)(?:\s+folder)?$",
+        s, flags,
+    )
+    if m:
+        return ("open_folder", m.group("f").lower())
+    m = _dre.match(
+        r"^open\s+(?:the\s+|my\s+)?(?:file|document)\s+(?:called\s+|named\s+)?(?P<x>.+)$",
+        s, flags,
+    )
+    if not m:
+        m = _dre.match(
+            r"^open\s+(?:the\s+|my\s+)?(?P<x>.+?)\s+(?:file|document|spreadsheet|presentation|pdf)$",
+            s, flags,
+        )
+    if _dre.match(r"^open\s+(?:the\s+|my\s+|a\s+)?(?:file|document)$", s, flags):
+        return ("open_file", "")
+    if m:
+        x = _dre.sub(r"^(?:the|a|an|my)\s+", "", m.group("x").strip(), flags=flags).strip()
+        if x.lower() in ("", "the", "a", "an", "my", "file", "files", "document",
+                         "documents", "it", "that", "this"):
+            return ("open_file", "")
+    if m and m.group("x").strip():
+        return ("open_file", m.group("x").strip())
+    return None
+
+
+def _try_route_desktop(system, text: str):
+    """Server-only: open allowed folders and documents, take a screenshot."""
+    import json as _json
+    import os as _os
+
+    parsed = _desk_parse(text)
+    if parsed is None:
+        return None
+    action, arg = parsed
+    executor = getattr(system, "tool_executor", None)
+    if executor is None:
+        return None
+
+    def _call(act, **extra):
+        from openjarvis.core.types import ToolCall
+        from openjarvis.tools.desktop_actions import ROUTER_KEY
+
+        args = {"action": act, "_router_key": ROUTER_KEY}
+        args.update(extra)
+        res = executor.execute(
+            ToolCall(id="voice_desktop", name="desktop_actions", arguments=_json.dumps(args))
+        )
+        print(f"route: desktop_actions({act}) -> success={getattr(res, 'success', False)}")
+        content = str(getattr(res, "content", "") or "")
+        if not getattr(res, "success", False):
+            return None, content
+        try:
+            return _json.loads(content), ""
+        except Exception:
+            return None, "BAD"
+
+    def _ask(key, question, run):
+        skip = {s.strip() for s in _os.environ.get("JARVIS_NO_CONFIRM", "").split(",") if s.strip()}
+        if key in skip:
+            return run()
+        _PENDING["item"] = {
+            "run": run,
+            "expires": time.monotonic() + 30,
+            "declined": "Very well, sir. I won't do that.",
+        }
+        return question + " Say yes or no."
+
+    try:
+        if action == "screenshot":
+            def _shot():
+                data, err = _call("screenshot")
+                if data is None:
+                    return "I couldn't take the screenshot, sir."
+                return "Screenshot saved, sir. It's in your screenshots folder."
+
+            return _ask("screenshot", "Take a screenshot, sir?", _shot)
+        if action == "open_folder":
+            label = _DESK_LABELS[arg]
+
+            def _folder():
+                data, err = _call("open_folder", folder=arg)
+                if data is None:
+                    return "I couldn't open that folder, sir."
+                return "Opened your %s folder, sir." % label
+
+            return _ask("open_folder", "Open your %s folder, sir?" % label, _folder)
+        if not arg:
+            return "Which file do you want, sir? Say open the file, and then its name."
+        # open_file: look it up first, then ask about the one real match
+        data, err = _call("find_file", query=arg)
+        if data is None:
+            return "I couldn't search for that, sir."
+        found = data.get("matches") or []
+        if not found:
+            return (
+                "I couldn't find a file called %s in your Downloads, Documents, "
+                "Desktop or Pictures, sir." % arg
+            )
+        if len(found) > 1:
+            names = [m["name"] for m in found[:3]]
+            if len(found) > 3:
+                return "I found several files with that name, sir. Say a little more of the name."
+            return "I found %d files, sir: %s. Say the name again." % (
+                len(found), ", ".join(names[:-1]) + " and " + names[-1],
+            )
+        target = found[0]
+
+        def _file():
+            done, err2 = _call("open_file", path=target["path"])
+            if done is None:
+                if err2.startswith("BLOCKED_TYPE"):
+                    return "I won't open that kind of file, sir."
+                return "I couldn't open that file, sir."
+            return "Opening %s, sir." % done.get("name", target["name"])
+
+        return _ask("open_file", "Open %s, sir?" % target["name"], _file)
+    except Exception:
+        return "I couldn't do that, sir."
+
+
 def _try_route_status(system, text: str):
     """Server-only: one spoken health summary of the main parts."""
     import re as _sre
@@ -2300,6 +2449,9 @@ def route_text(system, text: str):
     _st = _try_route_status(system, text)
     if _st is not None:
         return _st
+    _dk = _try_route_desktop(system, text)
+    if _dk is not None:
+        return _dk
     _ab = _try_route_autobrief(system, text)
     if _ab is not None:
         return _ab
