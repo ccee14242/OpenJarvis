@@ -1124,6 +1124,220 @@ def _try_route_desktop(system, text: str):
         return "I couldn't do that, sir."
 
 
+_SUMM = {"thread": None}
+
+
+def _summ_parse(text):
+    """('clipboard'|'file'|'cancel', argument) or None."""
+    import re as _sre
+
+    flags = _sre.I
+    s = " ".join((text or "").replace("\u2019", "'").split()).strip(" ?!.,")
+    s = _sre.sub(
+        r"^(?:(?:hey|hi|ok|okay)[\s,]+)?(?:jarvis[\s,]+)?"
+        r"(?:(?:can|could|would|will)\s+you\s+)?(?:please[\s,]+)?",
+        "", s, flags=flags,
+    )
+    s = _sre.sub(r"[\s,]+please$", "", s, flags=flags).strip()
+    if not s or len(s) > 150:
+        return None
+    if _sre.match(r"^(?:cancel|stop)\s+(?:the\s+)?summar(?:y|ising|izing)$", s, flags):
+        return ("cancel", None)
+    if _sre.match(
+        r"^(?:(?:is\s+)?(?:the\s+)?summary\s+(?:ready|done|finished)"
+        r"|how(?:'s|\s+is)\s+the\s+summary\s+(?:going|coming)(?:\s+along)?)$",
+        s, flags,
+    ):
+        return ("status", None)
+    if _sre.match(
+        r"^(?:(?:read|repeat|say|show)(?:\s+me)?\s+(?:the\s+)?(?:last\s+)?summary(?:\s+again)?"
+        r"|what\s+(?:was|is)\s+the\s+(?:last\s+)?summary)$",
+        s, flags,
+    ):
+        return ("last", None)
+    verb = r"(?:summari[sz]e|sum\s+up|give\s+me\s+a\s+summary\s+of)"
+    if _sre.match(
+        r"^" + verb + r"\s+(?:(?:my|the)\s+)?clipboard$"
+        r"|^" + verb + r"\s+what\s+i\s+(?:just\s+)?copied$"
+        r"|^" + verb + r"\s+what(?:'s|\s+is)\s+(?:on|in)\s+(?:my|the)\s+clipboard$",
+        s, flags,
+    ):
+        return ("clipboard", None)
+    if _sre.match(r"^" + verb + r"\s+(?:(?:the|my|a)\s+)?(?:file|document)$", s, flags):
+        return ("file", "")
+    m = _sre.match(
+        r"^" + verb + r"\s+(?:(?:the|my)\s+)?(?:file|document)\s+(?:called\s+|named\s+)?(?P<x>.+)$",
+        s, flags,
+    )
+    if not m:
+        m = _sre.match(
+            r"^" + verb + r"\s+(?:(?:the|my)\s+)?(?P<x>.+?)\s+(?:file|document|pdf)$",
+            s, flags,
+        )
+    if m:
+        x = _sre.sub(r"^(?:the|a|an|my)\s+", "", m.group("x").strip(), flags=flags).strip()
+        if x.lower() in ("", "it", "that", "this", "file", "document"):
+            return ("file", "")
+        return ("file", x)
+    return None
+
+
+def _try_route_summarize(system, text: str):
+    """Server-only: spoken summary of the clipboard or one document."""
+    import importlib as _imp
+    import json as _json
+    import os as _os
+    import threading as _th
+
+    parsed = _summ_parse(text)
+    if parsed is None:
+        return None
+    kind, arg = parsed
+    executor = getattr(system, "tool_executor", None)
+    if executor is None:
+        return None
+
+    def _call(tool, module, act, **extra):
+        from openjarvis.core.types import ToolCall
+
+        mod = _imp.import_module("openjarvis.tools." + module)
+        args = {"action": act, "_router_key": mod.ROUTER_KEY}
+        args.update(extra)
+        res = executor.execute(
+            ToolCall(id="voice_summarize", name=tool, arguments=_json.dumps(args))
+        )
+        print(f"route: {tool}({act}) -> success={getattr(res, 'success', False)}")
+        content = str(getattr(res, "content", "") or "")
+        if not getattr(res, "success", False):
+            return None, content
+        try:
+            return _json.loads(content), ""
+        except Exception:
+            return None, "BAD"
+
+    def _say(words):
+        try:
+            from openjarvis.server.speaker import get_speaker
+
+            speaker = get_speaker()
+            if speaker is not None:
+                speaker.speak(_speech_clean(words))
+        except Exception:
+            pass
+
+    def _ask(skippable_key, question, run):
+        skip = {s.strip() for s in _os.environ.get("JARVIS_NO_CONFIRM", "").split(",") if s.strip()}
+        if skippable_key and skippable_key in skip:
+            return run()
+        _PENDING["item"] = {
+            "run": run,
+            "expires": time.monotonic() + 30,
+            "declined": "Very well, sir. I won't read that.",
+        }
+        return question + " Say yes or no."
+
+    def _start(source, path=None):
+        data, err = _call("deep_think", "deep_think", "status")
+        if data is None:
+            return "I couldn't reach the language model, sir."
+        if not data.get("installed"):
+            return (
+                "I need the big model first, sir. In PowerShell, run ollama pull %s."
+                % data.get("model", "qwen3.5:9b")
+            )
+        if data.get("busy"):
+            return "I'm still working on something else, sir. Say cancel the deep answer to stop it."
+
+        def _work():
+            extra = {"source": source}
+            if path:
+                extra["path"] = path
+            res, why = _call("summarize", "summarizer", "summarize", **extra)
+            if res is not None:
+                lead = "Here's the summary, sir. "
+                if res.get("truncated"):
+                    lead += "I only read the first part. "
+                _say(lead + str(res.get("summary", "")))
+            elif why.startswith("CANCELLED"):
+                return
+            elif why.startswith("EMPTY_CLIPBOARD"):
+                _say("Your clipboard has no text, sir.")
+            elif why.startswith("NOT_TEXT"):
+                _say("That doesn't look like text worth summarising, sir.")
+            elif why.startswith("TOO_SHORT"):
+                _say("There's too little text there to summarise, sir.")
+            elif why.startswith("PDF_UNSUPPORTED"):
+                _say("I can't read PDFs yet, sir. The pypdf package isn't installed.")
+            elif why.startswith("ENCRYPTED"):
+                _say("That PDF is locked, sir.")
+            elif why.startswith("UNREADABLE"):
+                _say("I couldn't read that file, sir.")
+            elif why.startswith("BUSY"):
+                _say("I'm still working on something else, sir.")
+            elif why.startswith("NO_MODEL"):
+                _say("The big model isn't installed, sir.")
+            else:
+                _say("I couldn't finish that summary, sir.")
+
+        worker = _th.Thread(target=_work, name="summarize", daemon=True)
+        _SUMM["thread"] = worker
+        worker.start()
+        return "On it, sir. I'll tell you when the summary is ready."
+
+    try:
+        if kind == "status":
+            data, err = _call("deep_think", "deep_think", "status")
+            if data is not None and data.get("busy"):
+                return "Still working on it, sir."
+            return "Nothing is running, sir. Say read the last summary to hear the latest."
+        if kind == "last":
+            data, err = _call("deep_think", "deep_think", "last")
+            if data is None:
+                return "I don't have a summary saved, sir."
+            q = str(data.get("question", ""))
+            if q.startswith("what is in "):
+                return "Your last summary, sir, of %s: %s" % (q[len("what is in "):], data["answer"])
+            return "Your last answer, sir: %s" % data["answer"]
+        if kind == "cancel":
+            data, err = _call("deep_think", "deep_think", "cancel")
+            if data is None:
+                return "I couldn't do that, sir."
+            if data.get("cancelled"):
+                return "Very well, sir. I've stopped that."
+            return "I'm not working on anything right now, sir."
+        if kind == "clipboard":
+            return _ask(
+                None, "Read your clipboard and summarise it, sir?",
+                lambda: _start("clipboard"),
+            )
+        if not arg:
+            return "Which file do you want summarised, sir? Say summarise the file, and then its name."
+        data, err = _call("summarize", "summarizer", "find", query=arg)
+        if data is None:
+            return "I couldn't search for that, sir."
+        found = data.get("matches") or []
+        if not found:
+            return (
+                "I couldn't find a text, Word or PDF file called %s in your Downloads, "
+                "Documents, Desktop or Pictures, sir." % arg
+            )
+        if len(found) > 1:
+            names = [m["name"] for m in found[:3]]
+            if len(found) > 3:
+                return "I found several files with that name, sir. Say a little more of the name."
+            return "I found %d files, sir: %s. Say the name again." % (
+                len(found), ", ".join(names[:-1]) + " and " + names[-1],
+            )
+        target = found[0]
+        return _ask(
+            "summarize_file", "Read %s and summarise it, sir?" % target["name"],
+            lambda: _start("file", target["path"]),
+        )
+    except Exception:
+        return "I couldn't do that, sir."
+
+
+
 _DEEP = {"thread": None}
 
 
@@ -2585,6 +2799,9 @@ def route_text(system, text: str):
     _st = _try_route_status(system, text)
     if _st is not None:
         return _st
+    _sm = _try_route_summarize(system, text)
+    if _sm is not None:
+        return _sm
     _dp = _try_route_deep(system, text)
     if _dp is not None:
         return _dp
