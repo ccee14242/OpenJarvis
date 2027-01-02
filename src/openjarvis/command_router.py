@@ -1124,6 +1124,42 @@ def _try_route_desktop(system, text: str):
         return "I couldn't do that, sir."
 
 
+_NOCAL = (
+    "I don't have a calendar connected yet, sir, so I can't tell you what's on. "
+    "I can read your reminders and your to-do list. Say what's on my list."
+)
+
+
+def _try_route_nocalendar(system, text: str):
+    """Server-only: be honest about the calendar instead of letting the model guess."""
+    import re as _cre
+
+    flags = _cre.I
+    s = " ".join((text or "").replace("\u2019", "'").split()).strip(" ?!.,")
+    s = _cre.sub(
+        r"^(?:(?:hey|hi|ok|okay)[\s,]+)?(?:jarvis[\s,]+)?"
+        r"(?:(?:can|could|would|will)\s+you\s+)?(?:please[\s,]+)?",
+        "", s, flags=flags,
+    )
+    s = _cre.sub(r"[\s,]+please$", "", s, flags=flags).strip()
+    if not s or len(s) > 80:
+        return None
+    day = r"(?:\s+(?:for\s+)?(?:today|tomorrow|tonight|this\s+(?:week|morning|afternoon|evening)))?"
+    if _cre.match(
+        r"^what(?:'s|\s+is)\s+on(?:\s+(?:my|the))?\s+(?:calendar|schedule|agenda)" + day + r"$"
+        r"|^what(?:'s|\s+is)\s+on\s+(?:today|tomorrow|tonight|this\s+(?:week|morning|afternoon|evening))$"
+        r"|^what(?:'s|\s+is)\s+my\s+(?:schedule|agenda)" + day + r"$"
+        r"|^what(?:'s|\s+does)\s+my\s+(?:day|week)\s+look(?:s)?\s+like$"
+        r"|^what\s+do\s+i\s+have\s+(?:on|planned|scheduled)" + day + r"$"
+        r"|^do\s+i\s+have\s+(?:any\s+)?(?:meetings?|appointments?|events?|plans)" + day + r"$"
+        r"|^(?:check|read|open|show)(?:\s+me)?\s+(?:my|the)\s+calendar$",
+        s, flags,
+    ):
+        return _NOCAL
+    return None
+
+
+
 _HELP_SHORT = (
     "Here is what I can do, sir. I can answer quick questions: weather, news, "
     "currency, unit conversions, sums and my own status. I keep reminders, a to-do "
@@ -2860,6 +2896,9 @@ def route_text(system, text: str):
     _st = _try_route_status(system, text)
     if _st is not None:
         return _st
+    _nc = _try_route_nocalendar(system, text)
+    if _nc is not None:
+        return _nc
     _hp = _try_route_help(system, text)
     if _hp is not None:
         return _hp
