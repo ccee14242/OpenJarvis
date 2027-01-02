@@ -169,8 +169,95 @@ _CALC_WORDS = (
 _CALC_OK = _re.compile(r"[\d.()+\-*/^\s]+")
 
 
+_NW_UNITS = {
+    "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+    "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
+    "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16,
+    "seventeen": 17, "eighteen": 18, "nineteen": 19,
+}
+_NW_TENS = {
+    "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+    "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+}
+_NW_BIG = {"hundred": 100, "thousand": 1000, "million": 1000000}
+_NW_ALL = set(_NW_UNITS) | set(_NW_TENS) | set(_NW_BIG)
+
+
+def _and_continues(parts, j) -> bool:
+    """True if the 'and' at parts[j] joins 'hundred/thousand' to a small number."""
+    def w(k):
+        return parts[k].lower().strip(".,?!") if k < len(parts) else ""
+
+    k = j + 2
+    if w(k) in _NW_TENS:
+        if w(k + 2) in _NW_UNITS and _NW_UNITS[w(k + 2)] < 10 and parts[k].rstrip(".,?!") == parts[k]:
+            k += 2
+    elif w(k) not in _NW_UNITS:
+        return False
+    return w(k + 2) not in _NW_BIG
+
+
+def _numbers_from_words(text: str) -> str:
+    """'twelve times fifteen' -> '12 times 15'. Spoken whole numbers only."""
+    import re as _nre
+
+    s = str(text or "")
+    if not _nre.search(
+        r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve"
+        r"|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty"
+        r"|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million)\b",
+        s, _nre.I,
+    ):
+        return s
+    s = _nre.sub(
+        r"\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)-"
+        r"(one|two|three|four|five|six|seven|eight|nine)\b",
+        r"\1 \2", s, flags=_nre.I,
+    )
+    parts = _nre.split(r"(\s+)", s)  # keep the spacing
+    out, i = [], 0
+    while i < len(parts):
+        word = parts[i]
+        key = word.lower().strip(".,?!")
+        if key not in _NW_ALL:
+            out.append(word)
+            i += 1
+            continue
+        total, current, j, last, prev_big = 0, 0, i, i, False
+        while j < len(parts):
+            tok = parts[j]
+            w = tok.lower().strip(".,?!")
+            if w in _NW_UNITS or w in _NW_TENS:
+                current += _NW_UNITS.get(w, _NW_TENS.get(w, 0))
+                last, prev_big = j, False
+            elif w in _NW_BIG:
+                big = _NW_BIG[w]
+                if big == 100:
+                    current = (current or 1) * 100
+                else:
+                    total += (current or 1) * big
+                    current = 0
+                last, prev_big = j, True
+            elif w == "and" and prev_big and _and_continues(parts, j):
+                pass  # "one hundred and five"
+            elif tok.strip() == "":
+                pass  # spacing inside one number
+            else:
+                break
+            if w in _NW_ALL and tok.rstrip(".,?!") != tok:
+                break  # punctuation ends a number: "ten, twenty"
+            j += 1
+        tail = parts[last][len(parts[last].rstrip(".,?!")):]
+        if key in _NW_BIG and len(out) >= 2 and out[-1].strip() == "" and out[-2].lower() == "a":
+            del out[-2]  # "a hundred" -> 100
+        out.append(str(total + current) + tail)
+        i = last + 1
+    return "".join(out)
+
+
 def _calc_expression(text: str):
     """Return (shown, expression) for plain arithmetic, else None."""
+    text = _numbers_from_words(text)
     m = _CALC_PREFIX.match((text or "").strip())
     if not m:
         return None
