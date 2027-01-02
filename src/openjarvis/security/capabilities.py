@@ -251,6 +251,7 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "desktop_actions": [],
     "deep_think": [],
     "summarize": [],
+    "routines": [],
     "close_application": [],
     "switch_to_application": [],
     "set_reminder": [],
@@ -307,6 +308,7 @@ _SAFE_BUILTIN_PROVENANCE = {
     "desktop_actions": ("openjarvis.tools.desktop_actions", "DesktopActionsTool"),
     "deep_think": ("openjarvis.tools.deep_think", "DeepThinkTool"),
     "summarize": ("openjarvis.tools.summarizer", "SummarizeTool"),
+    "routines": ("openjarvis.tools.routines", "RoutinesTool"),
     "set_reminder": ("openjarvis.tools.set_reminder", "SetReminderTool"),
     "think": ("openjarvis.tools.think", "ThinkTool"),
 }

@@ -201,6 +201,7 @@ def _get_command_system(state):
         from openjarvis.tools.desktop_actions import DesktopActionsTool
         from openjarvis.tools.deep_think import DeepThinkTool
         from openjarvis.tools.summarizer import SummarizeTool
+        from openjarvis.tools.routines import RoutinesTool
 
         executor = ToolExecutor(
             [
@@ -221,6 +222,7 @@ def _get_command_system(state):
                 DesktopActionsTool(),
                 DeepThinkTool(),
                 SummarizeTool(),
+                RoutinesTool(),
             ],
             getattr(state, "bus", None),
             capability_policy=policy,

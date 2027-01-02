@@ -1211,6 +1211,245 @@ def _try_route_desktop(system, text: str):
         return "I couldn't do that, sir."
 
 
+def _rtn_name(raw):
+    """A routine name: 1 to 3 plain words, or None."""
+    import re as _rr
+
+    n = " ".join(str(raw or "").lower().split())
+    n = _rr.sub(r"^(?:my|the|a)\s+", "", n).strip()
+    n = _rr.sub(r"\s+routine$", "", n).strip()
+    return n if _rr.fullmatch(r"[a-z0-9]+(?: [a-z0-9]+){0,2}", n) else None
+
+
+def _rtn_target(raw):
+    """('folder', name) or ('app', name) for a spoken step, else None."""
+    import re as _rr
+
+    t = " ".join(str(raw or "").lower().split())
+    t = _rr.sub(r"^(?:my|the|a|an)\s+", "", t).strip()
+    m = _rr.fullmatch(r"(downloads|documents|desktop|pictures|screenshots)(?:\s+folder)?", t)
+    if m:
+        return ("folder", m.group(1))
+    t = _rr.sub(r"\s+(?:app|application|program)$", "", t).strip()
+    if t and _rr.fullmatch(r"[a-z0-9][a-z0-9 .+\-]{0,29}", t):
+        return ("app", t)
+    return None
+
+
+def _rtn_parse(text):
+    """('list',) | ('show'|'delete', name) | ('add'|'remove', name, target) | ('start', name, said_routine)."""
+    import re as _rr
+
+    flags = _rr.I
+    s = " ".join((text or "").replace("\u2019", "'").split()).strip(" ?!.,")
+    s = _rr.sub(
+        r"^(?:(?:hey|hi|ok|okay)[\s,]+)?(?:jarvis[\s,]+)?"
+        r"(?:(?:can|could|would|will)\s+you\s+)?(?:please[\s,]+)?",
+        "", s, flags=flags,
+    )
+    s = _rr.sub(r"[\s,]+please$", "", s, flags=flags).strip()
+    if not s or len(s) > 100:
+        return None
+    if _rr.match(
+        r"^(?:what\s+routines\s+do\s+i\s+have|what\s+are\s+my\s+routines"
+        r"|list\s+(?:all\s+)?(?:of\s+)?(?:my\s+)?routines)$",
+        s, flags,
+    ):
+        return ("list",)
+    m = _rr.match(r"^add\s+(?P<t>.+?)\s+to\s+(?:my|the)\s+(?P<n>.+?)\s+routine$", s, flags)
+    if m:
+        name, target = _rtn_name(m.group("n")), _rtn_target(m.group("t"))
+        return ("add", name, target) if name and target else ("bad",)
+    m = _rr.match(r"^(?:remove|delete|take)\s+(?P<t>.+?)\s+from\s+(?:my|the)\s+(?P<n>.+?)\s+routine$", s, flags)
+    if m:
+        name, target = _rtn_name(m.group("n")), _rtn_target(m.group("t"))
+        return ("remove", name, target) if name and target else ("bad",)
+    m = _rr.match(
+        r"^(?:what(?:'s|\s+is)\s+in|read|tell\s+me|show\s+me)\s+(?:my|the)\s+(?P<n>.+?)\s+routine$",
+        s, flags,
+    )
+    if m:
+        name = _rtn_name(m.group("n"))
+        return ("show", name) if name else ("bad",)
+    m = _rr.match(r"^(?:clear|delete|remove)\s+(?:my|the)\s+(?P<n>.+?)\s+routine$", s, flags)
+    if m:
+        name = _rtn_name(m.group("n"))
+        return ("delete", name) if name else ("bad",)
+    m = _rr.match(r"^(?:start|run|begin)\s+(?:(?:my|the)\s+)?(?P<n>.+?)$", s, flags)
+    if m:
+        said = bool(_rr.search(r"\s+routine$", m.group("n"), flags))
+        name = _rtn_name(m.group("n"))
+        return ("start", name, said) if name else None
+    return None
+
+
+def _rtn_words(steps):
+    """'notepad, chrome and your downloads folder'."""
+    parts = [
+        ("your %s folder" % s["name"]) if s["kind"] == "folder" else s["name"]
+        for s in steps
+    ]
+    if len(parts) <= 1:
+        return "".join(parts)
+    return ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+def _try_route_routine(system, text: str):
+    """Server-only: named routines that open a fixed list of apps and folders."""
+    import importlib as _imp
+    import json as _json
+    import os as _os
+
+    parsed = _rtn_parse(text)
+    if parsed is None:
+        return None
+    kind = parsed[0]
+    executor = getattr(system, "tool_executor", None)
+    if executor is None:
+        return None
+
+    def _call(tool, module, args):
+        from openjarvis.core.types import ToolCall
+
+        mod = _imp.import_module("openjarvis.tools." + module)
+        if hasattr(mod, "ROUTER_KEY"):
+            args = dict(args, _router_key=mod.ROUTER_KEY)
+        res = executor.execute(
+            ToolCall(id="voice_routine", name=tool, arguments=_json.dumps(args))
+        )
+        print(f"route: {tool}({args.get('action', '')}) -> success={getattr(res, 'success', False)}")
+        content = str(getattr(res, "content", "") or "")
+        if not getattr(res, "success", False):
+            return None, content
+        try:
+            return _json.loads(content), ""
+        except Exception:
+            return None, "BAD"
+
+    def _store(action, **extra):
+        return _call("routines", "routines", dict(action=action, **extra))
+
+    def _ask(question, run):
+        skip = {s.strip() for s in _os.environ.get("JARVIS_NO_CONFIRM", "").split(",") if s.strip()}
+        if "routine" in skip:
+            return run()
+        _PENDING["item"] = {
+            "run": run,
+            "expires": time.monotonic() + 30,
+            "declined": "Very well, sir. I won't do that.",
+        }
+        return question + " Say yes or no."
+
+    try:
+        if kind == "bad":
+            return (
+                "I didn't catch that, sir. Say, for example, add notepad to my "
+                "work day routine."
+            )
+        if kind == "list":
+            data, err = _store("list")
+            if data is None:
+                return "I couldn't read your routines, sir."
+            names = data.get("routines") or {}
+            if not names:
+                return "You don't have any routines yet, sir. Say add notepad to my work day routine."
+            return "You have %d: %s." % (len(names), ", ".join(sorted(names)))
+        name = parsed[1]
+        if kind == "start":
+            data, err = _store("show", routine=name)
+            if data is None:
+                if err.startswith("NOT_FOUND"):
+                    if parsed[2]:
+                        return (
+                            "You don't have a routine called %s yet, sir. Say add "
+                            "notepad to my %s routine." % (name, name)
+                        )
+                    return None  # not a routine: let other commands handle "start my ..."
+                return "I couldn't read that routine, sir."
+            steps = data.get("steps") or []
+            if not steps:
+                return "Your %s routine is empty, sir." % name
+
+            def _go():
+                failed = []
+                for step in steps:
+                    if step["kind"] == "folder":
+                        done, why = _call(
+                            "desktop_actions", "desktop_actions",
+                            {"action": "open_folder", "folder": step["name"]},
+                        )
+                        ok = done is not None
+                    else:
+                        from openjarvis.core.types import ToolCall
+
+                        res = executor.execute(
+                            ToolCall(
+                                id="voice_routine", name="open_application",
+                                arguments=_json.dumps({"app_name": step["name"]}),
+                            )
+                        )
+                        print(f"route: open_application -> success={getattr(res, 'success', False)}")
+                        ok = bool(getattr(res, "success", False))
+                    if not ok:
+                        failed.append(step["name"])
+                if not failed:
+                    return "Started your %s routine, sir." % name
+                if len(failed) == len(steps):
+                    return "I couldn't open anything for your %s routine, sir." % name
+                return "Started your %s routine, sir, but I couldn't open %s." % (
+                    name, _rtn_words([{"kind": "app", "name": f} for f in failed]),
+                )
+
+            return _ask("Start your %s routine: open %s, sir?" % (name, _rtn_words(steps)), _go)
+        if kind == "show":
+            data, err = _store("show", routine=name)
+            if data is None:
+                return "You don't have a routine called %s, sir." % name
+            return "Your %s routine opens %s, sir." % (name, _rtn_words(data["steps"]))
+        if kind == "add":
+            target = parsed[2]
+            data, err = _store("add", routine=name, kind=target[0], name=target[1])
+            if data is not None:
+                return "Added %s to your %s routine, sir." % (
+                    _rtn_words([{"kind": target[0], "name": target[1]}]), name,
+                )
+            for code, words in (
+                ("DUPLICATE", "That's already in your %s routine, sir." % name),
+                ("FULL", "Your %s routine is full, sir. It holds eight steps." % name),
+                ("TOO_MANY", "You already have ten routines, sir. Delete one first."),
+                ("BAD_TARGET", "I can't use that name, sir."),
+            ):
+                if err.startswith(code):
+                    return words
+            return "I couldn't add that, sir."
+        if kind == "remove":
+            target = parsed[2]
+            data, err = _store("remove", routine=name, kind=target[0], name=target[1])
+            if data is not None:
+                return "Removed %s from your %s routine, sir." % (
+                    _rtn_words([{"kind": target[0], "name": target[1]}]), name,
+                )
+            if err.startswith("NOT_FOUND"):
+                return "That isn't in your %s routine, sir." % name
+            return "I couldn't remove that, sir."
+        if kind == "delete":
+            data, err = _store("show", routine=name)
+            if data is None:
+                return "You don't have a routine called %s, sir." % name
+
+            def _del():
+                done, why = _store("delete", routine=name)
+                if done is None:
+                    return "I couldn't delete that, sir."
+                return "Deleted your %s routine, sir." % name
+
+            return _ask("Delete your %s routine, sir?" % name, _del)
+    except Exception:
+        return "I couldn't do that, sir."
+    return None
+
+
+
 _NOCAL = (
     "I don't have a calendar connected yet, sir, so I can't tell you what's on. "
     "I can read your reminders and your to-do list. Say what's on my list."
@@ -1254,6 +1493,7 @@ _HELP_SHORT = (
     "apps, folders and documents, and take screenshots. I can summarise what you "
     "copied or a file, and think harder about a hard question. I can also tell you "
     "what I've done today and check that my log hasn't been tampered with. "
+    "I can run routines you set up, like start my work day. "
     "Say list all your commands for examples."
 )
 _HELP_LONG = (
@@ -1266,6 +1506,7 @@ _HELP_LONG = (
     "cancel the summary. Lists: reminders, your to-do list and notes. "
     "Accountability: what have you done today, was anything blocked today, is the "
     "log intact. Morning: turn the morning briefing on or off. "
+    "Routines: add notepad to my work day routine, then start my work day. "
     "Say stop talking at any time. For anything that acts on your computer, "
     "I ask you yes or no first."
 )
@@ -2983,6 +3224,9 @@ def route_text(system, text: str):
     _st = _try_route_status(system, text)
     if _st is not None:
         return _st
+    _rt = _try_route_routine(system, text)
+    if _rt is not None:
+        return _rt
     _nc = _try_route_nocalendar(system, text)
     if _nc is not None:
         return _nc
