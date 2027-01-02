@@ -1415,6 +1415,33 @@ async def _handle_stream(
     )
 
 
+def _order_chat_models(model_ids, default_model=""):
+    """Order for the chat model picker.
+
+    The app selects the first model listed, and Ollama lists the newest first,
+    so the big think-harder model (slow on this PC) kept getting picked. Hide
+    it from the chat list (the think-harder tool talks to Ollama directly and
+    does not need it here) and put the configured default model first.
+    Set JARVIS_SHOW_DEEP_MODEL=1 to list it again.
+    """
+    import os as _mo
+
+    ids = list(model_ids)
+    try:
+        if _mo.environ.get("JARVIS_SHOW_DEEP_MODEL", "") != "1":
+            deep = _mo.environ.get("JARVIS_DEEP_MODEL", "").strip() or "qwen3.5:9b"
+            if deep != default_model:
+                rest = [m for m in ids if m != deep]
+                if rest:
+                    ids = rest
+        if default_model and default_model in ids:
+            ids.remove(default_model)
+            ids.insert(0, default_model)
+    except Exception:
+        return list(model_ids)
+    return ids
+
+
 @router.get("/v1/models")
 async def list_models(request: Request) -> ModelListResponse:
     """List selectable engine models for the installed-model picker.
@@ -1443,6 +1470,9 @@ async def list_models(request: Request) -> ModelListResponse:
     # memory/retrieval via the embedder path; putting them in /v1/models made
     # the UI auto-select nomic-embed-text and fail every generation with 400.
     model_ids = [m for m in model_ids if not is_embed_only_model(m)]
+    model_ids = _order_chat_models(
+        model_ids, getattr(request.app.state, "model", "") or ""
+    )
 
     return ModelListResponse(
         data=[
