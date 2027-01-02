@@ -1124,6 +1124,67 @@ def _try_route_desktop(system, text: str):
         return "I couldn't do that, sir."
 
 
+_HELP_SHORT = (
+    "Here is what I can do, sir. I can answer quick questions: weather, news, "
+    "currency, unit conversions, sums and my own status. I keep reminders, a to-do "
+    "list and notes. I can control the volume and music, lock the computer, open "
+    "apps, folders and documents, and take screenshots. I can summarise what you "
+    "copied or a file, and think harder about a hard question. I can also tell you "
+    "what I've done today and check that my log hasn't been tampered with. "
+    "Say list all your commands for examples."
+)
+_HELP_LONG = (
+    "Here are examples, sir. Quick answers: what's the weather, what's the news "
+    "about a topic, convert dollars to euros, what is twelve times fifteen. "
+    "Computer: take a screenshot, open my downloads, open the file and then its "
+    "name, open notepad, volume up, pause the music, lock the computer. "
+    "Thinking: think harder about a question, summarise what I copied, summarise "
+    "the file and then its name, is the summary ready, read the last summary, "
+    "cancel the summary. Lists: reminders, your to-do list and notes. "
+    "Accountability: what have you done today, was anything blocked today, is the "
+    "log intact. Morning: turn the morning briefing on or off. "
+    "Say stop talking at any time. For anything that acts on your computer, "
+    "I ask you yes or no first."
+)
+
+
+def _try_route_help(system, text: str):
+    """Server-only: say what Jarvis can do."""
+    import re as _hre
+
+    flags = _hre.I
+    s = " ".join((text or "").replace("\u2019", "'").split()).strip(" ?!.,")
+    s = _hre.sub(
+        r"^(?:(?:hey|hi|ok|okay)[\s,]+)?(?:jarvis[\s,]+)?"
+        r"(?:(?:can|could|would|will)\s+you\s+)?(?:please[\s,]+)?",
+        "", s, flags=flags,
+    )
+    s = _hre.sub(r"[\s,]+please$", "", s, flags=flags).strip()
+    if not s or len(s) > 80:
+        return None
+    if _hre.match(
+        r"^(?:list|tell\s+me|read|give\s+me)\s+(?:all\s+|every\s+)?(?:of\s+)?"
+        r"(?:your\s+)?(?:commands|abilities|skills|features)$"
+        r"|^(?:list|tell\s+me)\s+everything\s+you\s+can\s+do$"
+        r"|^what\s+commands\s+do\s+you\s+(?:know|have)$"
+        r"|^(?:give\s+me\s+)?(?:some\s+)?(?:examples|example\s+commands)$",
+        s, flags,
+    ):
+        return _HELP_LONG
+    if _hre.match(
+        r"^(?:what\s+can\s+you\s+do(?:\s+for\s+me)?"
+        r"|what\s+do\s+you\s+do"
+        r"|what\s+are\s+(?:your|all\s+your)\s+(?:abilities|commands|skills|features)"
+        r"|what\s+are\s+you\s+(?:able|capable)\s+(?:to\s+do|of)"
+        r"|how\s+can\s+you\s+help(?:\s+me)?"
+        r"|help(?:\s+me)?|help\s+menu)$",
+        s, flags,
+    ):
+        return _HELP_SHORT
+    return None
+
+
+
 _SUMM = {"thread": None}
 
 
@@ -2799,6 +2860,9 @@ def route_text(system, text: str):
     _st = _try_route_status(system, text)
     if _st is not None:
         return _st
+    _hp = _try_route_help(system, text)
+    if _hp is not None:
+        return _hp
     _sm = _try_route_summarize(system, text)
     if _sm is not None:
         return _sm
