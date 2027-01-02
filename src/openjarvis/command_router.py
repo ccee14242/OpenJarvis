@@ -1124,6 +1124,142 @@ def _try_route_desktop(system, text: str):
         return "I couldn't do that, sir."
 
 
+_DEEP = {"thread": None}
+
+
+def _deep_parse(text):
+    """('ask', question) | ('cancel'|'last'|'status', None), else None."""
+    import re as _dre
+
+    flags = _dre.I
+    s = " ".join((text or "").replace("\u2019", "'").split()).strip(" ?!.,")
+    s = _dre.sub(
+        r"^(?:(?:hey|hi|ok|okay)[\s,]+)?(?:jarvis[\s,]+)?"
+        r"(?:(?:can|could|would|will)\s+you\s+)?(?:please[\s,]+)?",
+        "", s, flags=flags,
+    )
+    s = _dre.sub(r"[\s,]+please$", "", s, flags=flags).strip()
+    if not s or len(s) > 700:
+        return None
+    if _dre.match(r"^(?:(?:cancel|stop)\s+(?:the\s+)?(?:deep|big)\s+(?:answer|thinking|thought|model)|(?:cancel|stop)\s+thinking(?:\s+harder)?)$", s, flags):
+        return ("cancel", None)
+    if _dre.match(r"^(?:(?:read|repeat|say|show)(?:\s+me)?\s+(?:the\s+)?(?:last\s+)?(?:deep|big)\s+answer(?:\s+again)?|what\s+(?:was|is)\s+the\s+(?:last\s+)?(?:deep|big)\s+answer)$", s, flags):
+        return ("last", None)
+    if _dre.match(r"^(?:(?:is\s+)?(?:the\s+)?(?:deep|big)\s+answer\s+(?:ready|done|finished)|how(?:'s|\s+is)\s+the\s+(?:deep|big)\s+answer\s+(?:going|coming)(?:\s+along)?)$", s, flags):
+        return ("status", None)
+    m = _dre.match(r"^think\s+harder(?:\s+(?:about|on))?\s*[:,.]?\s*(?P<q>.*)$", s, flags)
+    if not m:
+        m = _dre.match(
+            r"^(?:ask|use)\s+the\s+(?:big|bigger|deep|smarter|smart)\s+(?:model|brain)"
+            r"(?:\s+(?:about|for|to))?\s*[:,.]?\s*(?P<q>.*)$",
+            s, flags,
+        )
+    if m:
+        return ("ask", m.group("q").strip())
+    return None
+
+
+def _try_route_deep(system, text: str):
+    """Server-only: one slow question to the big model, answered by voice later."""
+    import json as _json
+    import threading as _th
+
+    parsed = _deep_parse(text)
+    if parsed is None:
+        return None
+    action, question = parsed
+    executor = getattr(system, "tool_executor", None)
+    if executor is None:
+        return None
+
+    def _call(act, **extra):
+        from openjarvis.core.types import ToolCall
+        from openjarvis.tools.deep_think import ROUTER_KEY
+
+        args = {"action": act, "_router_key": ROUTER_KEY}
+        args.update(extra)
+        res = executor.execute(
+            ToolCall(id="voice_deep", name="deep_think", arguments=_json.dumps(args))
+        )
+        print(f"route: deep_think({act}) -> success={getattr(res, 'success', False)}")
+        content = str(getattr(res, "content", "") or "")
+        if not getattr(res, "success", False):
+            return None, content
+        try:
+            return _json.loads(content), ""
+        except Exception:
+            return None, "BAD"
+
+    def _say(words):
+        try:
+            from openjarvis.server.speaker import get_speaker
+
+            speaker = get_speaker()
+            if speaker is not None:
+                speaker.speak(_speech_clean(words))
+        except Exception:
+            pass
+
+    try:
+        if action == "cancel":
+            data, err = _call("cancel")
+            if data is None:
+                return "I couldn't do that, sir."
+            if data.get("cancelled"):
+                return "Very well, sir. I've stopped thinking about that."
+            return "I'm not thinking about anything right now, sir."
+        if action == "last":
+            data, err = _call("last")
+            if data is None:
+                return "I don't have a deep answer saved, sir."
+            return "Your last deep answer, sir, to %s: %s" % (
+                data["question"].rstrip(" ?.") + "?", data["answer"],
+            )
+        if action == "status":
+            data, err = _call("status")
+            if data is not None and data.get("busy"):
+                return "Still working on it, sir."
+            return "Nothing is running, sir. Say read the last deep answer to hear the latest."
+        # ask
+        if len((question or "").split()) < 2:
+            return "What should I think harder about, sir?"
+        data, err = _call("status")
+        if data is None:
+            return "I couldn't reach the language model, sir."
+        if not data.get("installed"):
+            return (
+                "I need the big model first, sir. In PowerShell, run ollama pull %s."
+                % data.get("model", "qwen3.5:9b")
+            )
+        if data.get("busy"):
+            return "I'm still working on the last one, sir. Say cancel the deep answer to stop it."
+
+        def _work():
+            res, why = _call("ask", question=question)
+            if res is not None:
+                _say("I have your answer, sir. " + str(res.get("answer", "")))
+            elif why.startswith("CANCELLED"):
+                return
+            elif why.startswith("BUSY"):
+                _say("I'm still working on the last one, sir.")
+            elif why.startswith("NO_MODEL"):
+                _say("The big model isn't installed, sir.")
+            elif why.startswith("EMPTY"):
+                _say("The big model gave me nothing useful, sir.")
+            else:
+                _say("I couldn't finish thinking that through, sir.")
+
+        worker = _th.Thread(target=_work, name="deep-think", daemon=True)
+        _DEEP["thread"] = worker
+        worker.start()
+        return (
+            "On it, sir. This will take a few minutes. I'll tell you when I have it, "
+            "or say read the last deep answer."
+        )
+    except Exception:
+        return "I couldn't do that, sir."
+
+
 def _try_route_status(system, text: str):
     """Server-only: one spoken health summary of the main parts."""
     import re as _sre
@@ -2449,6 +2585,9 @@ def route_text(system, text: str):
     _st = _try_route_status(system, text)
     if _st is not None:
         return _st
+    _dp = _try_route_deep(system, text)
+    if _dp is not None:
+        return _dp
     _dk = _try_route_desktop(system, text)
     if _dk is not None:
         return _dk

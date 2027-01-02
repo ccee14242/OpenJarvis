@@ -199,6 +199,7 @@ def _get_command_system(state):
         from openjarvis.tools.todo_list import TodoListTool
         from openjarvis.tools.auto_brief import AutoBriefTool
         from openjarvis.tools.desktop_actions import DesktopActionsTool
+        from openjarvis.tools.deep_think import DeepThinkTool
 
         executor = ToolExecutor(
             [
@@ -217,6 +218,7 @@ def _get_command_system(state):
                 TodoListTool(),
                 AutoBriefTool(),
                 DesktopActionsTool(),
+                DeepThinkTool(),
             ],
             getattr(state, "bus", None),
             capability_policy=policy,
